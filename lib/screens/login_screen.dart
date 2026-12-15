@@ -1,0 +1,452 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../theme/app_theme.dart';
+import 'register_screen.dart';
+import 'home_screen.dart';
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final formKey = GlobalKey<FormState>();
+
+  final username = TextEditingController();
+  final password = TextEditingController();
+
+  bool hidePassword = true;
+  bool remember = false;
+
+  // Đăng nhập mô phỏng Front-end
+  void login() {
+    if (!formKey.currentState!.validate()) return;
+
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => HomeScreen(username: username.text.trim()),
+      ),
+    );
+  }
+
+  void showMessage(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  void dispose() {
+    username.dispose();
+    password.dispose();
+    super.dispose();
+  }
+
+  // Khu vực logo và giới thiệu
+  Widget introduction() {
+    return const Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        GameCrest(),
+
+        SizedBox(height: 30),
+
+        Text(
+          'Một bàn cờ.\nVạn chiến thuật.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontFamily: 'Georgia',
+            fontSize: 26,
+            fontWeight: FontWeight.bold,
+            color: AppTheme.gold,
+            height: 1.5,
+          ),
+        ),
+
+        SizedBox(height: 16),
+
+        Text(
+          'Khám phá tinh hoa cờ tướng,\n'
+          'kết nối kỳ thủ và chinh phục thử thách.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 15, color: AppTheme.muted, height: 1.7),
+        ),
+
+        SizedBox(height: 28),
+
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 22,
+          runSpacing: 14,
+          children: [
+            FeatureItem(icon: Icons.people_outline, label: 'Hai người chơi'),
+
+            FeatureItem(icon: Icons.public, label: 'Chơi Online'),
+
+            FeatureItem(icon: Icons.grid_on, label: 'Xếp quân'),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // Khung đăng nhập
+  Widget loginForm() {
+    return Container(
+      width: 420,
+      padding: const EdgeInsets.all(30),
+
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(22),
+
+        border: Border.all(color: const Color(0xFF806039)),
+
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black38,
+            blurRadius: 35,
+            offset: Offset(0, 15),
+          ),
+        ],
+      ),
+
+      child: Form(
+        key: formKey,
+
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+
+          children: [
+            const Text(
+              'CHÀO MỪNG KỲ THỦ',
+              style: TextStyle(
+                color: AppTheme.gold,
+                fontSize: 11,
+                letterSpacing: 2.5,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            const Text(
+              'Đăng nhập',
+              style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+            ),
+
+            const SizedBox(height: 8),
+
+            const Text(
+              'Tiếp tục hành trình chinh phục kỳ đạo.',
+              style: TextStyle(color: AppTheme.muted, fontSize: 14),
+            ),
+
+            const SizedBox(height: 26),
+
+            const Text(
+              'Tên tài khoản',
+              style: TextStyle(fontWeight: FontWeight.w500),
+            ),
+
+            const SizedBox(height: 8),
+
+            TextFormField(
+              controller: username,
+              textInputAction: TextInputAction.next,
+
+              decoration: const InputDecoration(
+                hintText: 'Nhập tên tài khoản',
+                prefixIcon: Icon(Icons.person_outline),
+              ),
+
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Vui lòng nhập tên tài khoản';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 18),
+
+            const Text(
+              'Mật khẩu',
+              style: TextStyle(fontWeight: FontWeight.w500),
+            ),
+
+            const SizedBox(height: 8),
+
+            TextFormField(
+              controller: password,
+              obscureText: hidePassword,
+              textInputAction: TextInputAction.done,
+
+              onFieldSubmitted: (_) => login(),
+
+              decoration: InputDecoration(
+                hintText: 'Nhập mật khẩu',
+
+                prefixIcon: const Icon(Icons.lock_outline),
+
+                suffixIcon: IconButton(
+                  tooltip: hidePassword ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',
+
+                  icon: Icon(
+                    hidePassword
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                  ),
+
+                  onPressed: () {
+                    setState(() {
+                      hidePassword = !hidePassword;
+                    });
+                  },
+                ),
+              ),
+
+              validator: (value) {
+                if (value == null || value.isEmpty) {
+                  return 'Vui lòng nhập mật khẩu';
+                }
+
+                if (value.length < 6) {
+                  return 'Mật khẩu tối thiểu 6 ký tự';
+                }
+
+                return null;
+              },
+            ),
+
+            const SizedBox(height: 10),
+
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Checkbox(
+                      value: remember,
+                      activeColor: AppTheme.gold,
+
+                      onChanged: (value) {
+                        setState(() {
+                          remember = value ?? false;
+                        });
+                      },
+                    ),
+
+                    const Text('Ghi nhớ', style: TextStyle(fontSize: 13)),
+                  ],
+                ),
+
+                TextButton(
+                  onPressed: () {
+                    showMessage(
+                      'Chức năng khôi phục mật khẩu '
+                      'chưa kết nối Backend.',
+                    );
+                  },
+
+                  child: const Text(
+                    'Quên mật khẩu?',
+                    style: TextStyle(fontSize: 13),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 16),
+
+            SizedBox(
+              height: 50,
+
+              child: ElevatedButton(
+                onPressed: login,
+
+                child: const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+
+                  children: [
+                    Text(
+                      'ĐĂNG NHẬP',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 1,
+                      ),
+                    ),
+
+                    SizedBox(width: 12),
+
+                    Icon(Icons.arrow_forward_rounded, size: 19),
+                  ],
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 20),
+
+            Divider(color: AppTheme.gold.withValues(alpha: 0.2)),
+
+            const SizedBox(height: 12),
+
+            const Text(
+              'Bạn chưa có tài khoản?',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppTheme.muted, fontSize: 13),
+            ),
+
+            const SizedBox(height: 12),
+
+            SizedBox(
+              height: 46,
+
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.gold,
+
+                  side: const BorderSide(color: Color(0xFF947344)),
+
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const RegisterScreen()),
+                  );
+                },
+
+                child: const Text(
+                  'Tạo tài khoản mới',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // Bố cục toàn bộ trang
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: GameBackground(
+        child: SafeArea(
+          child: Column(
+            children: [
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 32, vertical: 18),
+
+                child: Row(
+                  children: [
+                    Icon(Icons.auto_awesome, color: AppTheme.gold, size: 24),
+
+                    SizedBox(width: 10),
+
+                    Text(
+                      'CoTuong',
+                      style: TextStyle(
+                        color: AppTheme.gold,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final desktop = constraints.maxWidth >= 900;
+
+                    return Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(24),
+
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1100),
+
+                          child: desktop
+                              ? Row(
+                                  children: [
+                                    Expanded(child: introduction()),
+
+                                    const SizedBox(width: 70),
+
+                                    loginForm(),
+                                  ],
+                                )
+                              : Column(
+                                  children: [
+                                    introduction(),
+
+                                    const SizedBox(height: 30),
+
+                                    loginForm(),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+
+              const Padding(
+                padding: EdgeInsets.all(16),
+
+                child: Text(
+                  'CoTuong © 2026  •  Tinh hoa kỳ đạo Việt',
+                  textAlign: TextAlign.center,
+
+                  style: TextStyle(fontSize: 12, color: AppTheme.muted),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Biểu tượng giới thiệu chế độ chơi
+class FeatureItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const FeatureItem({super.key, required this.icon, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+
+      children: [
+        Icon(icon, color: AppTheme.gold, size: 25),
+
+        const SizedBox(height: 8),
+
+        Text(
+          label,
+          style: const TextStyle(color: AppTheme.muted, fontSize: 12),
+        ),
+      ],
+    );
+  }
+}
