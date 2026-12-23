@@ -1,6 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/app_services.dart';
+import '../services/auth_api.dart';
 import '../theme/app_theme.dart';
+import '../widgets/avatar_picker.dart';
+import 'otp_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -22,8 +26,26 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool hideConfirm = true;
   bool agreed = false;
 
-  // Đăng ký mô phỏng Front-end
-  void register() {
+  bool loading = false;
+  bool submitted = false;
+  String? avatar;
+
+  // Lỗi máy chủ trả về cho từng trường, xóa khi người dùng sửa trường đó
+  Map<String, String> serverErrors = {};
+
+  void clearServerError(String field) {
+    if (serverErrors.remove(field) != null) setState(() {});
+  }
+
+  void showError(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // Gửi đăng ký rồi chuyển sang bước nhập OTP
+  Future<void> register() async {
+    if (loading) return;
+    setState(() => submitted = true);
     if (!formKey.currentState!.validate()) return;
 
     if (!agreed) {
@@ -36,17 +58,31 @@ class _RegisterScreenState extends State<RegisterScreen> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Đăng ký mô phỏng thành công! '
-          'Bạn có thể đăng nhập.',
+    setState(() => loading = true);
+    try {
+      await AppServices.instance.auth.api.register(
+        RegisterData(
+          fullName: fullName.text.trim(),
+          email: email.text.trim(),
+          username: username.text.trim(),
+          password: password.text,
+          avatar: avatar,
         ),
-        backgroundColor: Color(0xFF356B48),
-      ),
-    );
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => serverErrors = Map.of(e.fields));
+      if (e.fields.isEmpty) showError(e.message);
+      return;
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
 
-    Navigator.pop(context);
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => OtpScreen(email: email.text.trim())),
+    );
   }
 
   @override
@@ -119,6 +155,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     TextInputType? keyboardType,
     TextInputAction action = TextInputAction.next,
     void Function(String)? onSubmitted,
+    void Function(String)? onChanged,
+    String? serverError,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -138,6 +176,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
           textInputAction: action,
           validator: validator,
           onFieldSubmitted: onSubmitted,
+          onChanged: onChanged,
+          forceErrorText: serverError,
 
           decoration: InputDecoration(
             hintText: hint,
@@ -177,6 +217,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       child: Form(
         key: formKey,
+        autovalidateMode: submitted
+            ? AutovalidateMode.onUserInteraction
+            : AutovalidateMode.disabled,
 
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -210,7 +253,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
               style: TextStyle(color: AppTheme.muted, fontSize: 13),
             ),
 
-            const SizedBox(height: 22),
+            const SizedBox(height: 18),
+
+            AvatarPicker(
+              name: fullName,
+              value: avatar,
+              onChanged: (value) => setState(() => avatar = value),
+              onError: showError,
+            ),
+
+            const SizedBox(height: 18),
 
             // Họ và tên
             buildField(
@@ -237,6 +289,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
               controller: email,
               icon: Icons.email_outlined,
               keyboardType: TextInputType.emailAddress,
+              onChanged: (_) => clearServerError('email'),
+              serverError: serverErrors['email'],
 
               validator: (value) {
                 final valid = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
@@ -258,6 +312,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
               hint: 'Nhập tên tài khoản',
               controller: username,
               icon: Icons.person_outline,
+              onChanged: (_) => clearServerError('username'),
+              serverError: serverErrors['username'],
 
               validator: (value) {
                 if ((value ?? '').trim().length < 4) {
@@ -380,27 +436,33 @@ class _RegisterScreenState extends State<RegisterScreen> {
               height: 48,
 
               child: ElevatedButton(
-                onPressed: register,
+                onPressed: loading ? null : register,
 
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                child: loading
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      )
+                    : const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
 
-                  children: [
-                    Icon(Icons.person_add_alt_1, size: 20),
+                        children: [
+                          Icon(Icons.person_add_alt_1, size: 20),
 
-                    SizedBox(width: 10),
+                          SizedBox(width: 10),
 
-                    Text(
-                      'TẠO TÀI KHOẢN',
+                          Text(
+                            'TẠO TÀI KHOẢN',
 
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
               ),
             ),
 

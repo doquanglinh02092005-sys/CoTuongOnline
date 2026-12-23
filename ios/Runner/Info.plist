@@ -66,5 +66,11 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>CoTuong dùng camera để gọi video với đối thủ trong ván đấu.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>CoTuong dùng micro để trò chuyện với đối thủ trong ván đấu.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>CoTuong cần truy cập ảnh để bạn chọn ảnh đại diện.</string>
 </dict>
 </plist>

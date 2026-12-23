@@ -7,6 +7,9 @@ class AppTheme {
   static const surface = Color(0xFF352A23);
   static const gold = Color(0xFFE9C17C);
   static const muted = Color(0xFFC6B7A4);
+  static const border = Color(0xFF806039);
+  static const danger = Color(0xFFE0705F);
+  static const success = Color(0xFF7FC495);
 
   static ThemeData get darkTheme => ThemeData(
     useMaterial3: true,
@@ -16,6 +19,10 @@ class AppTheme {
     colorScheme: const ColorScheme.dark(
       primary: gold,
       onPrimary: background,
+      secondary: gold,
+      onSecondary: background,
+      secondaryContainer: Color(0xFF6B4E2E),
+      onSecondaryContainer: Color(0xFFF5E3C3),
       surface: surface,
     ),
 
@@ -40,6 +47,13 @@ class AppTheme {
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
         borderSide: const BorderSide(color: gold),
+      ),
+    ),
+
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        side: const BorderSide(color: border),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),
 

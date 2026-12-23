@@ -1,10 +1,11 @@
-
 import 'package:material_ui/material_ui.dart';
 
+import '../services/app_config.dart';
+import '../services/app_services.dart';
+import '../services/auth_api.dart';
 import '../theme/app_theme.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
-import 'home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -21,17 +22,51 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool hidePassword = true;
   bool remember = false;
+  bool loading = false;
+  String? errorText = AppServices.instance.auth.expiredMessage;
 
-  // Đăng nhập mô phỏng Front-end
-  void login() {
-    if (!formKey.currentState!.validate()) return;
+  // Đăng nhập; thành công thì AuthGuard tự chuyển sang trang chủ
+  Future<void> login() async {
+    if (loading || !formKey.currentState!.validate()) return;
 
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => HomeScreen(
-          username: username.text.trim(),
-        ),
+    FocusScope.of(context).unfocus();
+    setState(() {
+      loading = true;
+      errorText = null;
+    });
+
+    try {
+      await AppServices.instance.auth.login(
+        username.text.trim(),
+        password.text,
+        remember: remember,
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => errorText = e.message);
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  // Thông báo sai thông tin đăng nhập
+  Widget errorBanner(String message) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.all(12),
+
+      decoration: BoxDecoration(
+        color: const Color(0xFF4A2320),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.danger),
+      ),
+
+      child: Row(
+        children: [
+          const Icon(Icons.error_outline, color: AppTheme.danger, size: 20),
+          const SizedBox(width: 10),
+          Expanded(child: Text(message, style: const TextStyle(fontSize: 13))),
+        ],
       ),
     );
   }
@@ -40,9 +75,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void forgotPassword() {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => const ForgotPasswordScreen(),
-      ),
+      MaterialPageRoute(builder: (_) => const ForgotPasswordScreen()),
     );
   }
 
@@ -80,11 +113,7 @@ class _LoginScreenState extends State<LoginScreen> {
           'Khám phá tinh hoa cờ tướng,\n'
           'kết nối kỳ thủ và chinh phục thử thách.',
           textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 15,
-            color: AppTheme.muted,
-            height: 1.7,
-          ),
+          style: TextStyle(fontSize: 15, color: AppTheme.muted, height: 1.7),
         ),
 
         SizedBox(height: 28),
@@ -94,20 +123,11 @@ class _LoginScreenState extends State<LoginScreen> {
           spacing: 22,
           runSpacing: 14,
           children: [
-            FeatureItem(
-              icon: Icons.people_outline,
-              label: 'Hai người chơi',
-            ),
+            FeatureItem(icon: Icons.people_outline, label: 'Hai người chơi'),
 
-            FeatureItem(
-              icon: Icons.public,
-              label: 'Chơi Online',
-            ),
+            FeatureItem(icon: Icons.public, label: 'Chơi Online'),
 
-            FeatureItem(
-              icon: Icons.grid_on,
-              label: 'Xếp quân',
-            ),
+            FeatureItem(icon: Icons.grid_on, label: 'Xếp quân'),
           ],
         ),
       ],
@@ -124,9 +144,7 @@ class _LoginScreenState extends State<LoginScreen> {
         color: AppTheme.surface,
         borderRadius: BorderRadius.circular(22),
 
-        border: Border.all(
-          color: const Color(0xFF806039),
-        ),
+        border: Border.all(color: const Color(0xFF806039)),
 
         boxShadow: const [
           BoxShadow(
@@ -159,30 +177,24 @@ class _LoginScreenState extends State<LoginScreen> {
 
             const Text(
               'Đăng nhập',
-              style: TextStyle(
-                fontSize: 32,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
             ),
 
             const SizedBox(height: 8),
 
             const Text(
               'Tiếp tục hành trình chinh phục kỳ đạo.',
-              style: TextStyle(
-                color: AppTheme.muted,
-                fontSize: 14,
-              ),
+              style: TextStyle(color: AppTheme.muted, fontSize: 14),
             ),
 
             const SizedBox(height: 26),
 
+            if (errorText != null) errorBanner(errorText!),
+
             // Tên tài khoản
             const Text(
               'Tên tài khoản',
-              style: TextStyle(
-                fontWeight: FontWeight.w500,
-              ),
+              style: TextStyle(fontWeight: FontWeight.w500),
             ),
 
             const SizedBox(height: 8),
@@ -210,9 +222,7 @@ class _LoginScreenState extends State<LoginScreen> {
             // Mật khẩu
             const Text(
               'Mật khẩu',
-              style: TextStyle(
-                fontWeight: FontWeight.w500,
-              ),
+              style: TextStyle(fontWeight: FontWeight.w500),
             ),
 
             const SizedBox(height: 8),
@@ -227,14 +237,10 @@ class _LoginScreenState extends State<LoginScreen> {
               decoration: InputDecoration(
                 hintText: 'Nhập mật khẩu',
 
-                prefixIcon: const Icon(
-                  Icons.lock_outline,
-                ),
+                prefixIcon: const Icon(Icons.lock_outline),
 
                 suffixIcon: IconButton(
-                  tooltip: hidePassword
-                      ? 'Hiện mật khẩu'
-                      : 'Ẩn mật khẩu',
+                  tooltip: hidePassword ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',
 
                   icon: Icon(
                     hidePassword
@@ -286,10 +292,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       },
                     ),
 
-                    const Text(
-                      'Ghi nhớ',
-                      style: TextStyle(fontSize: 13),
-                    ),
+                    const Text('Ghi nhớ', style: TextStyle(fontSize: 13)),
                   ],
                 ),
 
@@ -312,47 +315,54 @@ class _LoginScreenState extends State<LoginScreen> {
               height: 50,
 
               child: ElevatedButton(
-                onPressed: login,
+                onPressed: loading ? null : login,
 
-                child: const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                child: loading
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(strokeWidth: 2.5),
+                      )
+                    : const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
 
-                  children: [
-                    Text(
-                      'ĐĂNG NHẬP',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1,
+                        children: [
+                          Text(
+                            'ĐĂNG NHẬP',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1,
+                            ),
+                          ),
+
+                          SizedBox(width: 12),
+
+                          Icon(Icons.arrow_forward_rounded, size: 19),
+                        ],
                       ),
-                    ),
-
-                    SizedBox(width: 12),
-
-                    Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 19,
-                    ),
-                  ],
-                ),
               ),
             ),
 
+            if (AppConfig.isDemo) ...[
+              const SizedBox(height: 14),
+              const Text(
+                'Chế độ demo: tài khoản linh, mật khẩu 123456',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppTheme.muted, fontSize: 12),
+              ),
+            ],
+
             const SizedBox(height: 20),
 
-            Divider(
-              color: AppTheme.gold.withValues(alpha: 0.2),
-            ),
+            Divider(color: AppTheme.gold.withValues(alpha: 0.2)),
 
             const SizedBox(height: 12),
 
             const Text(
               'Bạn chưa có tài khoản?',
               textAlign: TextAlign.center,
-              style: TextStyle(
-                color: AppTheme.muted,
-                fontSize: 13,
-              ),
+              style: TextStyle(color: AppTheme.muted, fontSize: 13),
             ),
 
             const SizedBox(height: 12),
@@ -365,9 +375,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.gold,
 
-                  side: const BorderSide(
-                    color: Color(0xFF947344),
-                  ),
+                  side: const BorderSide(color: Color(0xFF947344)),
 
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -377,17 +385,13 @@ class _LoginScreenState extends State<LoginScreen> {
                 onPressed: () {
                   Navigator.push(
                     context,
-                    MaterialPageRoute(
-                      builder: (_) => const RegisterScreen(),
-                    ),
+                    MaterialPageRoute(builder: (_) => const RegisterScreen()),
                   );
                 },
 
                 child: const Text(
                   'Tạo tài khoản mới',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
             ),
@@ -406,18 +410,11 @@ class _LoginScreenState extends State<LoginScreen> {
           child: Column(
             children: [
               const Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: 32,
-                  vertical: 18,
-                ),
+                padding: EdgeInsets.symmetric(horizontal: 32, vertical: 18),
 
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.auto_awesome,
-                      color: AppTheme.gold,
-                      size: 24,
-                    ),
+                    Icon(Icons.auto_awesome, color: AppTheme.gold, size: 24),
 
                     SizedBox(width: 10),
 
@@ -436,24 +433,19 @@ class _LoginScreenState extends State<LoginScreen> {
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final desktop =
-                        constraints.maxWidth >= 900;
+                    final desktop = constraints.maxWidth >= 900;
 
                     return Center(
                       child: SingleChildScrollView(
                         padding: const EdgeInsets.all(24),
 
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(
-                            maxWidth: 1100,
-                          ),
+                          constraints: const BoxConstraints(maxWidth: 1100),
 
                           child: desktop
                               ? Row(
                                   children: [
-                                    Expanded(
-                                      child: introduction(),
-                                    ),
+                                    Expanded(child: introduction()),
 
                                     const SizedBox(width: 70),
 
@@ -483,10 +475,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   'CoTuong © 2026  •  Tinh hoa kỳ đạo Việt',
                   textAlign: TextAlign.center,
 
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.muted,
-                  ),
+                  style: TextStyle(fontSize: 12, color: AppTheme.muted),
                 ),
               ),
             ],
@@ -502,11 +491,7 @@ class FeatureItem extends StatelessWidget {
   final IconData icon;
   final String label;
 
-  const FeatureItem({
-    super.key,
-    required this.icon,
-    required this.label,
-  });
+  const FeatureItem({super.key, required this.icon, required this.label});
 
   @override
   Widget build(BuildContext context) {
@@ -514,20 +499,13 @@ class FeatureItem extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
 
       children: [
-        Icon(
-          icon,
-          color: AppTheme.gold,
-          size: 25,
-        ),
+        Icon(icon, color: AppTheme.gold, size: 25),
 
         const SizedBox(height: 8),
 
         Text(
           label,
-          style: const TextStyle(
-            color: AppTheme.muted,
-            fontSize: 12,
-          ),
+          style: const TextStyle(color: AppTheme.muted, fontSize: 12),
         ),
       ],
     );

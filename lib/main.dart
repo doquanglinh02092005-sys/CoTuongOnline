@@ -1,9 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'theme/app_theme.dart';
-import 'screens/login_screen.dart';
+import 'app_shell.dart';
+import 'services/app_services.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final services = await AppServices.create();
+  AppServices.instance = services;
+  await services.auth.restore();
+
   runApp(const CoTuongApp());
 }
 
@@ -11,12 +17,5 @@ class CoTuongApp extends StatelessWidget {
   const CoTuongApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Cờ Tướng Online',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.darkTheme,
-      home: const LoginScreen(),
-    );
-  }
+  Widget build(BuildContext context) => const AppShell();
 }
