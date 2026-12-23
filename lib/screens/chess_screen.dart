@@ -1,16 +1,29 @@
-
 import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
+import '../game/game_controller.dart';
+import '../services/app_services.dart';
+import '../services/realtime_hub.dart';
+import '../services/room_controller.dart';
 import '../theme/app_theme.dart';
-import '../models/chess_piece.dart';
+import '../widgets/call_buttons.dart';
+import '../widgets/chat_panel.dart';
 import '../widgets/chess_board.dart';
+import '../widgets/user_avatar.dart';
 
+/// Màn hình ván đấu cho cả ba chế độ: hai người một máy, với máy và online.
 class ChessScreen extends StatefulWidget {
   final String username;
   final String opponent;
   final String mode;
   final int minutes;
+
+  /// Ván có sẵn (với máy hoặc khôi phục). null thì tạo ván hai người chơi.
+  final LocalGameController? controller;
+
+  /// Khác null khi chơi online trong phòng.
+  final RoomController? room;
 
   const ChessScreen({
     super.key,
@@ -18,246 +31,348 @@ class ChessScreen extends StatefulWidget {
     this.opponent = 'Đối thủ',
     this.mode = 'Hai người chơi',
     this.minutes = 10,
-  });
+    this.controller,
+  }) : room = null;
+
+  ChessScreen.online({super.key, required RoomController this.room})
+    : username = room.me,
+      opponent = '',
+      mode = 'Phòng ${room.room?.code ?? ''}',
+      minutes = room.game!.minutes,
+      controller = null;
 
   @override
-  State<ChessScreen> createState() =>
-      _ChessScreenState();
+  State<ChessScreen> createState() => _ChessScreenState();
 }
 
 class _ChessScreenState extends State<ChessScreen> {
-  List<ChessPiece> pieces =
-      ChessPiece.initialPieces();
+  late final GameController game;
+  final boardKey = GlobalKey();
 
-  final history = <String>[];
+  bool wasOver = false;
+  bool lowTimeWarned = false;
+  int seenMessages = 0;
 
-  final snapshots = <List<ChessPiece>>[];
-
-  int? selectedIndex;
-
-  bool redTurn = true;
-
-  // Tìm quân tại vị trí được chọn
-  int findPiece(int row, int col) {
-    return pieces.indexWhere(
-      (piece) =>
-          piece.row == row &&
-          piece.col == col,
-    );
+  OnlineGameController? get online {
+    final g = game;
+    return g is OnlineGameController ? g : null;
   }
 
-  // Chọn và di chuyển quân cờ
-  void handleSquareTap(int row, int col) {
-    final targetIndex = findPiece(row, col);
+  LocalGameController? get local {
+    final g = game;
+    return g is LocalGameController ? g : null;
+  }
 
-    // Chưa chọn quân
-    if (selectedIndex == null) {
-      if (targetIndex != -1 &&
-          pieces[targetIndex].isRed == redTurn) {
-        setState(() {
-          selectedIndex = targetIndex;
-        });
-      }
+  bool get vsBot => local?.vsBot ?? false;
 
-      return;
-    }
+  /// Bên nằm phía dưới bàn cờ.
+  bool get bottomIsRed => game.mySide ?? true;
 
-    final sourceIndex = selectedIndex!;
-    final source = pieces[sourceIndex];
+  bool get connected =>
+      widget.room == null ||
+      widget.room!.hub.status.value == HubStatus.connected;
 
-    // Bỏ chọn quân
-    if (sourceIndex == targetIndex) {
-      setState(() {
-        selectedIndex = null;
+  int get unread => (widget.room?.messages.length ?? 0) - seenMessages;
+
+  @override
+  void initState() {
+    super.initState();
+    final room = widget.room;
+    game = room != null
+        ? OnlineGameController(room)
+        : widget.controller ??
+              LocalGameController(
+                minutes: widget.minutes,
+                prefs: AppServices.instance.prefs,
+                opponent: widget.opponent,
+                mode: widget.mode,
+              );
+    seenMessages = room?.messages.length ?? 0;
+    game.addListener(onGame);
+    AppServices.instance.call.boardKeys.add(boardKey);
+  }
+
+  @override
+  void dispose() {
+    AppServices.instance.call.boardKeys.remove(boardKey);
+    game.removeListener(onGame);
+    game.dispose();
+    super.dispose();
+  }
+
+  void showMessage(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  void onGame() {
+    final error = online?.error;
+    if (error != null) showMessage(error);
+
+    if (game.isOver && !wasOver) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && game.isOver) showResult();
       });
-
-      return;
     }
+    wasOver = game.isOver;
 
-    // Chọn quân khác cùng màu
-    if (targetIndex != -1 &&
-        pieces[targetIndex].isRed == source.isRed) {
-      setState(() {
-        selectedIndex = targetIndex;
-      });
-
-      return;
+    // Cảnh báo một lần khi đồng hồ của mình sắp hết.
+    final side = game.mySide ?? game.redTurn;
+    final low = !game.isOver && game.msOf(side) <= GameController.lowTimeMs;
+    if (low && !lowTimeWarned && game.redTurn == side) {
+      lowTimeWarned = true;
+      showMessage('Sắp hết giờ! Còn dưới 30 giây.');
+    } else if (!low) {
+      lowTimeWarned = false;
     }
-
-    // Kiểm tra quân bị ăn
-    final captured = targetIndex == -1
-        ? null
-        : pieces[targetIndex];
-
-    setState(() {
-      // Lưu trạng thái trước khi di chuyển
-      snapshots.add(
-        List<ChessPiece>.of(pieces),
-      );
-
-      // Lưu lịch sử nước đi
-      final move =
-          '${redTurn ? "Đỏ" : "Đen"}: '
-          '${source.name} '
-          '(${source.col + 1},${source.row + 1})'
-          ' → (${col + 1},${row + 1})';
-
-      history.add(
-        captured == null
-            ? move
-            : '$move - Ăn ${captured.name}',
-      );
-
-      // Di chuyển và ăn quân
-      pieces = [
-        for (int i = 0; i < pieces.length; i++)
-          if (i != sourceIndex &&
-              i != targetIndex)
-            pieces[i],
-
-        source.moveTo(row, col),
-      ];
-
-      // Chuyển lượt cho đối phương
-      redTurn = !redTurn;
-
-      selectedIndex = null;
-    });
   }
 
-  // Hoàn tác nước đi
-  void undoMove() {
-    if (snapshots.isEmpty) return;
+  // ---------------------------------------------------------------- Hộp thoại
 
-    setState(() {
-      pieces = snapshots.removeLast();
-
-      history.removeLast();
-
-      redTurn = !redTurn;
-
-      selectedIndex = null;
-    });
-  }
-
-  // Chơi lại
-  void resetGame() {
-    setState(() {
-      pieces = ChessPiece.initialPieces();
-
-      history.clear();
-      snapshots.clear();
-
-      selectedIndex = null;
-      redTurn = true;
-    });
-  }
-
-  // Xác nhận thoát trận
-  Future<void> exitGame() async {
+  Future<bool> confirm(String title, String content, String action) async {
     final confirmed = await showDialog<bool>(
       context: context,
-
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Thoát trận'),
-
-        content: const Text(
-          'Bạn có muốn thoát khỏi trận đấu?',
-        ),
-
+        title: Text(title),
+        content: Text(content),
         actions: [
           TextButton(
-            onPressed: () {
-              Navigator.pop(dialogContext, false);
-            },
-
+            onPressed: () => Navigator.pop(dialogContext, false),
             child: const Text('Hủy'),
           ),
-
           ElevatedButton(
-            onPressed: () {
-              Navigator.pop(dialogContext, true);
-            },
-
-            child: const Text('Thoát'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(action),
           ),
         ],
       ),
     );
+    return confirmed == true && mounted;
+  }
 
-    if (confirmed == true && mounted) {
+  // Thông báo kết quả ván đấu
+  Future<void> showResult() async {
+    final result = game.result!;
+    final side = game.mySide;
+    final (title, color) = result.redWon == null
+        ? ('HÒA CỜ', AppTheme.gold)
+        : side == null
+        ? (result.redWon! ? 'ĐỎ THẮNG' : 'ĐEN THẮNG', AppTheme.gold)
+        : result.redWon == side
+        ? ('BẠN THẮNG', AppTheme.success)
+        : ('BẠN THUA', AppTheme.danger);
+
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: Icon(Icons.emoji_events, size: 52, color: color),
+        title: Text(
+          title,
+          style: TextStyle(color: color, fontWeight: FontWeight.bold),
+        ),
+        content: Text(result.reasonText, textAlign: TextAlign.center),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Xem bàn cờ'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(widget.room == null ? 'Chơi lại' : 'Về phòng chờ'),
+          ),
+        ],
+      ),
+    );
+    if (leave != true || !mounted) return;
+    if (widget.room == null) {
+      game.restart();
+    } else {
       Navigator.pop(context);
     }
   }
 
-  // Thông tin người chơi
-  Widget playerInfo(
-    String name,
-    bool isRed,
-    bool active,
-  ) {
-    return Container(
-      padding: const EdgeInsets.all(10),
+  Future<void> resign() async {
+    if (await confirm(
+      'Đầu hàng',
+      'Bạn sẽ bị xử thua ván này. Bạn chắc chắn muốn đầu hàng?',
+      'Đầu hàng',
+    )) {
+      game.resign();
+    }
+  }
 
+  Future<void> offerDraw() async {
+    if (await confirm(
+      'Đề nghị hòa',
+      'Gửi đề nghị hòa tới ${online!.opponent}?',
+      'Gửi đề nghị',
+    )) {
+      online!.offerDraw();
+    }
+  }
+
+  // Chơi lại
+  Future<void> resetGame() async {
+    if (game.moves.isEmpty ||
+        game.isOver ||
+        await confirm(
+          'Chơi lại',
+          'Ván hiện tại sẽ bị xóa. Bạn muốn chơi lại từ đầu?',
+          'Chơi lại',
+        )) {
+      game.restart();
+    }
+  }
+
+  // Xác nhận thoát trận
+  Future<void> exitGame() async {
+    final room = widget.room;
+    if (room != null) {
+      if (game.isOver) {
+        Navigator.pop(context);
+      } else if (await confirm(
+        'Thoát trận',
+        'Ván chưa kết thúc. Nếu thoát, bạn sẽ bị xử thua và rời phòng.',
+        'Thoát',
+      )) {
+        await room.leaveRoom();
+      }
+      return;
+    }
+
+    if (game.isOver ||
+        await confirm(
+          'Thoát trận',
+          'Bạn có muốn thoát khỏi trận đấu?',
+          'Thoát',
+        )) {
+      if (!mounted) return;
+      local!.discard();
+      Navigator.pop(context);
+    }
+  }
+
+  Future<void> openChat() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surface,
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + MediaQuery.viewInsetsOf(sheetContext).bottom,
+        ),
+        child: SizedBox(
+          height: math.min(380, MediaQuery.sizeOf(sheetContext).height * 0.6),
+          child: ChatPanel(room: widget.room!),
+        ),
+      ),
+    );
+    if (mounted) setState(() => seenMessages = widget.room!.messages.length);
+  }
+
+  // ---------------------------------------------------------------- Giao diện
+
+  Widget clock(bool red) {
+    final ms = game.msOf(red);
+    final running = !game.isOver && game.redTurn == red;
+    final low = ms <= GameController.lowTimeMs;
+    final seconds = (ms / 1000).ceil();
+    final text =
+        '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
+        '${(seconds % 60).toString().padLeft(2, '0')}';
+    // Nhấp nháy theo giây khi sắp hết giờ.
+    final blink = running && low && seconds.isOdd;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: blink
+            ? const Color(0xFFB3392C)
+            : low
+            ? const Color(0xFF4A2320)
+            : const Color(0xFF241C17),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: low
+              ? AppTheme.danger
+              : running
+              ? AppTheme.gold
+              : const Color(0xFF67513D),
+        ),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.bold,
+          fontFeatures: const [FontFeature.tabularFigures()],
+          color: running || low ? Colors.white : AppTheme.muted,
+        ),
+      ),
+    );
+  }
+
+  // Thông tin người chơi
+  Widget playerInfo(bool isRed) {
+    final isBottom = isRed == bottomIsRed;
+    final name = isBottom
+        ? widget.username
+        : online?.opponent ?? widget.opponent;
+    final active = !game.isOver && game.redTurn == isRed;
+    final offline = !isBottom && (online?.opponentOffline ?? false);
+    final thinking = !isBottom && game.botThinking;
+
+    final status = offline
+        ? 'Mất kết nối, đang chờ...'
+        : thinking
+        ? 'Máy đang suy nghĩ...'
+        : '${isRed ? "Quân đỏ" : "Quân đen"}${active ? " · Đến lượt đi" : ""}';
+
+    return Container(
+      padding: const EdgeInsets.all(9),
       decoration: BoxDecoration(
         color: AppTheme.surface,
-
         borderRadius: BorderRadius.circular(12),
-
         border: Border.all(
-          color: active
-              ? AppTheme.gold
-              : const Color(0xFF806039),
-
+          color: active ? AppTheme.gold : AppTheme.border,
           width: active ? 2 : 1,
         ),
       ),
-
       child: Row(
         children: [
-          CircleAvatar(
-            radius: 20,
-
-            backgroundColor: isRed
+          UserAvatar(
+            name: name,
+            image: isBottom ? AppServices.instance.auth.user?.avatar : null,
+            radius: 19,
+            background: isRed
                 ? const Color(0xFF9E241C)
                 : const Color(0xFF29221C),
-
-            foregroundColor: Colors.white,
-
-            child: Text(
-              name.isEmpty
-                  ? '?'
-                  : name[0].toUpperCase(),
-            ),
+            foreground: Colors.white,
           ),
-
           const SizedBox(width: 10),
-
           Expanded(
             child: Column(
-              crossAxisAlignment:
-                  CrossAxisAlignment.start,
-
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   name,
                   overflow: TextOverflow.ellipsis,
-
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
-
-                const SizedBox(height: 4),
-
+                const SizedBox(height: 3),
                 Text(
-                  '${isRed ? "Quân đỏ" : "Quân đen"}'
-                  '${active ? " · Đến lượt đi" : ""}',
-
+                  status,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
-
-                    color: active
+                    color: offline
+                        ? AppTheme.danger
+                        : active
                         ? AppTheme.gold
                         : AppTheme.muted,
                   ),
@@ -265,335 +380,545 @@ class _ChessScreenState extends State<ChessScreen> {
               ],
             ),
           ),
-
-          if (active)
-            const Icon(
-              Icons.circle,
-              color: Colors.greenAccent,
-              size: 12,
+          if (thinking)
+            const Padding(
+              padding: EdgeInsets.only(right: 10),
+              child: SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
             ),
+          clock(isRed),
         ],
       ),
     );
   }
 
   // Khung chức năng
-  Widget panel(
-    String title,
-    Widget child,
-  ) {
+  Widget panel(String title, Widget child) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(16),
-
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: AppTheme.surface,
         borderRadius: BorderRadius.circular(12),
-
-        border: Border.all(
-          color: const Color(0xFF806039),
-        ),
+        border: Border.all(color: AppTheme.border),
       ),
-
       child: Column(
-        crossAxisAlignment:
-            CrossAxisAlignment.stretch,
-
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
             title,
-
             style: const TextStyle(
               color: AppTheme.gold,
               fontSize: 16,
               fontWeight: FontWeight.bold,
             ),
           ),
-
           const Divider(),
-
-          const SizedBox(height: 8),
-
+          const SizedBox(height: 4),
           child,
         ],
       ),
     );
   }
 
-  // Bàn cờ và người chơi
-  Widget gameBoard() {
+  Widget board() {
+    final selected = game.selected;
+    return KeyedSubtree(
+      key: boardKey,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          ChessBoard(
+            pieces: game.pieces,
+            selectedIndex: selected == null
+                ? null
+                : game.pieces.indexWhere(
+                    (p) => p.row == selected.$1 && p.col == selected.$2,
+                  ),
+            legalTargets: game.legalTargets,
+            lastMove: game.lastMove,
+            hint: game.hint,
+            checkedSide: game.checkedSide,
+            flipped: !bottomIsRed,
+            enabled: game.canMove && connected,
+            onSquareTap: game.tapSquare,
+          ),
+          if (game.checkedSide != null && !game.isOver)
+            // Khóa theo số nước để mỗi lần chiếu hiệu ứng chạy lại.
+            CheckBanner(key: ValueKey(game.moves.length)),
+        ],
+      ),
+    );
+  }
+
+  Widget statusBanner(String text, Color color, IconData icon) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF4A2320),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 8),
+          Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
+        ],
+      ),
+    );
+  }
+
+  // Trạng thái mạng trong ván
+  List<Widget> networkBanners() {
+    if (!connected) {
+      return [
+        statusBanner(
+          'Mất kết nối. Đang kết nối lại...',
+          AppTheme.danger,
+          Icons.wifi_off,
+        ),
+      ];
+    }
+    final o = online;
+    if (o != null && o.opponentOffline && !o.isOver) {
+      return [
+        statusBanner(
+          '${o.opponent} bị mất mạng. Đồng hồ vẫn tiếp tục chạy.',
+          Colors.orangeAccent,
+          Icons.signal_wifi_statusbar_connected_no_internet_4,
+        ),
+      ];
+    }
+    return const [];
+  }
+
+  Widget infoPanel() {
+    final redCount = game.pieces.where((p) => p.isRed).length;
+    final turn = game.isOver
+        ? 'Ván đấu đã kết thúc'
+        : 'Lượt đi: ${game.redTurn ? "Quân đỏ" : "Quân đen"}';
+    final mine = game.mySide;
+
+    return panel(
+      'Thông tin trận đấu',
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Chế độ: ${widget.mode}'),
+          const SizedBox(height: 8),
+          Text(
+            turn,
+            style: TextStyle(
+              color: game.redTurn ? Colors.redAccent : Colors.white,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          if (mine != null && !game.isOver) ...[
+            const SizedBox(height: 8),
+            Text(
+              game.redTurn == mine
+                  ? 'Đến lượt bạn'
+                  : 'Chờ ${vsBot ? "máy" : "đối thủ"} đi, bàn cờ đang khóa',
+              style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+            ),
+          ],
+          if (game.checkedSide != null && !game.isOver) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Tướng ${game.checkedSide! ? "đỏ" : "đen"} đang bị chiếu!',
+              style: const TextStyle(
+                color: AppTheme.danger,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Text('Còn lại: Đỏ $redCount · Đen ${game.pieces.length - redCount}'),
+        ],
+      ),
+    );
+  }
+
+  Widget historyPanel() {
+    final history = game.history;
+    return panel(
+      'Lịch sử nước đi',
+      SizedBox(
+        height: 120,
+        child: history.isEmpty
+            ? const Center(
+                child: Text(
+                  'Chưa có nước đi',
+                  style: TextStyle(color: AppTheme.muted),
+                ),
+              )
+            : ListView.builder(
+                reverse: true,
+                itemCount: history.length,
+                itemBuilder: (context, index) {
+                  final i = history.length - index - 1;
+                  return Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Text(
+                      '${i + 1}. ${history[i]}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  Widget outlined(
+    String label,
+    IconData icon,
+    VoidCallback? onPressed, {
+    Color? color,
+  }) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon, size: 19),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: color,
+        minimumSize: const Size(0, 44),
+      ),
+    );
+  }
+
+  Widget pair(Widget a, Widget b) => Row(
+    children: [
+      Expanded(child: a),
+      const SizedBox(width: 10),
+      Expanded(child: b),
+    ],
+  );
+
+  List<Widget> actions() {
+    final o = online;
+    if (o != null) {
+      if (o.isOver) {
+        return [
+          ElevatedButton.icon(
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.meeting_room_outlined),
+            label: const Text('Về phòng chờ'),
+          ),
+        ];
+      }
+      return [
+        pair(
+          outlined(
+            o.drawOfferedByMe ? 'Đã đề nghị' : 'Xin hòa',
+            Icons.handshake_outlined,
+            connected && !o.drawOfferedByMe && !o.drawOfferedByOpponent
+                ? offerDraw
+                : null,
+          ),
+          outlined(
+            'Đầu hàng',
+            Icons.flag_outlined,
+            connected ? resign : null,
+            color: AppTheme.danger,
+          ),
+        ),
+      ];
+    }
+
+    return [
+      if (vsBot) ...[
+        pair(
+          outlined('Đi lại', Icons.undo, game.canUndo ? game.undo : null),
+          outlined(
+            'Gợi ý',
+            Icons.lightbulb_outline,
+            game.canHint ? game.requestHint : null,
+          ),
+        ),
+        const SizedBox(height: 10),
+        outlined(
+          'Đầu hàng',
+          Icons.flag_outlined,
+          game.isOver ? null : resign,
+          color: AppTheme.danger,
+        ),
+      ] else
+        outlined('Hoàn tác', Icons.undo, game.canUndo ? game.undo : null),
+      const SizedBox(height: 10),
+      ElevatedButton.icon(
+        onPressed: resetGame,
+        icon: const Icon(Icons.refresh),
+        label: const Text('Chơi lại'),
+      ),
+      const SizedBox(height: 10),
+      outlined(
+        'Thoát trận',
+        Icons.exit_to_app,
+        exitGame,
+        color: Colors.redAccent,
+      ),
+    ];
+  }
+
+  // Bảng chức năng bên cạnh bàn cờ
+  Widget sidePanel({required bool withChat}) {
     return Column(
       mainAxisSize: MainAxisSize.min,
-
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        playerInfo(
-          widget.opponent,
-          false,
-          !redTurn,
-        ),
-
-        const SizedBox(height: 8),
-
-        ChessBoard(
-          pieces: pieces,
-
-          selectedIndex: selectedIndex,
-
-          onSquareTap: handleSquareTap,
-        ),
-
-        const SizedBox(height: 8),
-
-        playerInfo(
-          widget.username,
-          true,
-          redTurn,
-        ),
+        ...actions(),
+        const SizedBox(height: 12),
+        infoPanel(),
+        if (withChat) ...[
+          const SizedBox(height: 12),
+          panel(
+            'Trò chuyện',
+            SizedBox(height: 240, child: ChatPanel(room: widget.room!)),
+          ),
+        ],
+        const SizedBox(height: 12),
+        historyPanel(),
       ],
     );
   }
 
-  // Bảng chức năng bên phải
-  Widget sidePanel() {
-    final redCount = pieces.where(
-      (piece) => piece.isRed,
-    ).length;
+  // Popup đề nghị hòa cho đối thủ
+  Widget drawOfferPopup() {
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black45,
+        child: Center(
+          child: Container(
+            width: 300,
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              color: AppTheme.surface,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: AppTheme.gold),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.handshake, size: 42, color: AppTheme.gold),
+                const SizedBox(height: 10),
+                const Text(
+                  'Đề nghị hòa',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${online!.opponent} muốn hòa ván này.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: AppTheme.muted),
+                ),
+                const SizedBox(height: 18),
+                pair(
+                  outlined(
+                    'Từ chối',
+                    Icons.close,
+                    () => online!.answerDraw(false),
+                    color: AppTheme.danger,
+                  ),
+                  ElevatedButton(
+                    onPressed: () => online!.answerDraw(true),
+                    child: const Text('Chấp nhận'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
-    final blackCount = pieces.length - redCount;
+  Widget layout(BoxConstraints constraints) {
+    final width = constraints.maxWidth;
+    final height = constraints.maxHeight;
+    final top = playerInfo(!bottomIsRed);
+    final bottom = playerInfo(bottomIsRed);
+    final isOnline = widget.room != null;
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-
-      crossAxisAlignment:
-          CrossAxisAlignment.stretch,
-
-      children: [
-        panel(
-          'Thông tin trận đấu',
-
-          Column(
-            crossAxisAlignment:
-                CrossAxisAlignment.start,
-
-            children: [
-              Text(
-                'Chế độ: ${widget.mode}',
-              ),
-
-              const SizedBox(height: 10),
-
-              Text(
-                'Lượt đi: ${redTurn ? "Quân đỏ" : "Quân đen"}',
-
-                style: TextStyle(
-                  color: redTurn
-                      ? Colors.redAccent
-                      : Colors.white,
-
-                  fontWeight: FontWeight.bold,
+    // Điện thoại xoay ngang: bàn cờ chiếm hết chiều cao, còn lại ở bên cạnh.
+    if (width > height && height < 480) {
+      final boardWidth = math.min((height - 16) * 0.9, width * 0.55);
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: SizedBox(width: boardWidth, child: board()),
+          ),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  children: [
+                    ...networkBanners(),
+                    top,
+                    const SizedBox(height: 8),
+                    bottom,
+                    const SizedBox(height: 12),
+                    sidePanel(withChat: false),
+                  ],
                 ),
               ),
-
-              const SizedBox(height: 10),
-
-              Text(
-                'Quân đỏ còn lại: $redCount',
-              ),
-
-              const SizedBox(height: 8),
-
-              Text(
-                'Quân đen còn lại: $blackCount',
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
+      );
+    }
 
-        const SizedBox(height: 12),
+    final desktop = width >= 850;
+    final boardWidth = math.min(
+      560.0,
+      math.min(
+        math.max(240.0, (height - 175) * 0.9),
+        width - (desktop ? 380 : 32),
+      ),
+    );
+    final main = SizedBox(
+      width: boardWidth,
+      child: Column(
+        children: [
+          ...networkBanners(),
+          top,
+          const SizedBox(height: 8),
+          board(),
+          const SizedBox(height: 8),
+          bottom,
+        ],
+      ),
+    );
 
-        panel(
-          'Lịch sử nước đi',
-
-          SizedBox(
-            height: 140,
-
-            child: history.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Chưa có nước đi',
-
-                      style: TextStyle(
-                        color: AppTheme.muted,
-                      ),
-                    ),
-                  )
-                : ListView.builder(
-                    reverse: true,
-
-                    itemCount: history.length,
-
-                    itemBuilder: (context, index) {
-                      final i =
-                          history.length - index - 1;
-
-                      return Padding(
-                        padding:
-                            const EdgeInsets.all(6),
-
-                        child: Text(
-                          '${i + 1}. ${history[i]}',
-
-                          style: const TextStyle(
-                            fontSize: 12,
-                          ),
-                        ),
-                      );
-                    },
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Center(
+        child: desktop
+            ? Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  main,
+                  const SizedBox(width: 24),
+                  SizedBox(width: 300, child: sidePanel(withChat: isOnline)),
+                ],
+              )
+            : Column(
+                children: [
+                  main,
+                  const SizedBox(height: 16),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 500),
+                    child: sidePanel(withChat: false),
                   ),
-          ),
-        ),
-
-        const SizedBox(height: 14),
-
-        OutlinedButton.icon(
-          onPressed: history.isEmpty
-              ? null
-              : undoMove,
-
-          icon: const Icon(Icons.undo),
-
-          label: const Text('Hoàn tác'),
-        ),
-
-        const SizedBox(height: 10),
-
-        ElevatedButton.icon(
-          onPressed: resetGame,
-
-          icon: const Icon(Icons.refresh),
-
-          label: const Text('Chơi lại'),
-        ),
-
-        const SizedBox(height: 10),
-
-        OutlinedButton.icon(
-          onPressed: exitGame,
-
-          icon: const Icon(Icons.exit_to_app),
-
-          label: const Text('Thoát trận'),
-
-          style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.redAccent,
-          ),
-        ),
-
-        const SizedBox(height: 14),
-
-        const Text(
-          'Chọn quân cờ, sau đó nhấn vào '
-          'vị trí muốn di chuyển.',
-
-          textAlign: TextAlign.center,
-
-          style: TextStyle(
-            color: AppTheme.muted,
-            fontSize: 12,
-          ),
-        ),
-      ],
+                ],
+              ),
+      ),
     );
   }
 
   // Giao diện toàn bộ màn hình
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          onPressed: exitGame,
+    final room = widget.room;
+    final size = MediaQuery.sizeOf(context);
+    final chatInPanel = size.width >= 850 && size.height >= 536;
 
-          icon: const Icon(
-            Icons.arrow_back_rounded,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) exitGame();
+      },
+      child: ListenableBuilder(
+        listenable: Listenable.merge([game, ?room]),
+        builder: (context, _) => Scaffold(
+          appBar: AppBar(
+            leading: IconButton(
+              onPressed: exitGame,
+              icon: const Icon(Icons.arrow_back_rounded),
+            ),
+            title: Text(widget.mode),
+            actions: [
+              if (room != null) ...[
+                CallButtons(
+                  call: AppServices.instance.call,
+                  enabled: connected && (room.room?.isFull ?? false),
+                ),
+                if (!chatInPanel)
+                  IconButton(
+                    onPressed: openChat,
+                    tooltip: 'Trò chuyện',
+                    icon: Badge(
+                      isLabelVisible: unread > 0,
+                      label: Text('$unread'),
+                      child: const Icon(Icons.chat_bubble_outline),
+                    ),
+                  ),
+                const SizedBox(width: 8),
+              ],
+            ],
+          ),
+          body: GameBackground(
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => layout(constraints),
+                  ),
+                ),
+                if (online?.drawOfferedByOpponent ?? false) drawOfferPopup(),
+              ],
+            ),
           ),
         ),
-
-        title: Text(widget.mode),
       ),
+    );
+  }
+}
 
-      body: GameBackground(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final desktop =
-                constraints.maxWidth >= 850;
+/// Chữ "CHIẾU TƯỚNG!" phóng to rồi mờ dần mỗi khi có nước chiếu.
+class CheckBanner extends StatelessWidget {
+  const CheckBanner({super.key});
 
-            final boardWidth = math.min(
-              500.0,
-
-              math.min(
-                math.max(
-                  100.0,
-                  (constraints.maxHeight - 175) * 0.9,
-                ),
-
-                math.max(
-                  100.0,
-                  constraints.maxWidth -
-                      (desktop ? 380 : 32),
-                ),
-              ),
-            );
-
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-
-              child: Center(
-                child: desktop
-                    ? Row(
-                        mainAxisAlignment:
-                            MainAxisAlignment.center,
-
-                        crossAxisAlignment:
-                            CrossAxisAlignment.start,
-
-                        children: [
-                          SizedBox(
-                            width: boardWidth,
-                            child: gameBoard(),
-                          ),
-
-                          const SizedBox(width: 24),
-
-                          SizedBox(
-                            width: 300,
-                            child: sidePanel(),
-                          ),
-                        ],
-                      )
-
-                    : Column(
-                        children: [
-                          SizedBox(
-                            width: boardWidth,
-                            child: gameBoard(),
-                          ),
-
-                          const SizedBox(height: 20),
-
-                          ConstrainedBox(
-                            constraints:
-                                const BoxConstraints(
-                              maxWidth: 500,
-                            ),
-
-                            child: sidePanel(),
-                          ),
-                        ],
-                      ),
-              ),
-            );
-          },
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: const Duration(milliseconds: 1500),
+        builder: (context, t, child) => Opacity(
+          opacity: t < 0.7 ? 1 : (1 - t) / 0.3,
+          child: Transform.scale(
+            scale: 0.6 + 0.4 * Curves.elasticOut.transform(math.min(1, t * 2)),
+            child: child,
+          ),
+        ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xE69E241C),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppTheme.gold, width: 2),
+          ),
+          child: const Text(
+            'CHIẾU TƯỚNG!',
+            style: TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.bold,
+              color: Color(0xFFFFE4A5),
+            ),
+          ),
         ),
       ),
     );

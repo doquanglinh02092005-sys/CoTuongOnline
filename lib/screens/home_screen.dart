@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../app_shell.dart';
+import '../services/app_services.dart';
 import '../theme/app_theme.dart';
 import '../widgets/gold_button.dart';
+import '../widgets/user_avatar.dart';
 
-import 'login_screen.dart';
+import 'bot_setup_screen.dart';
 import 'chess_screen.dart';
 import 'setup_screen.dart';
 import 'matchmaking_screen.dart';
@@ -21,12 +24,14 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   bool sound = true;
 
-  String get initial =>
-      widget.username.isEmpty ? '?' : widget.username[0].toUpperCase();
+  String? get avatar => AppServices.instance.auth.user?.avatar;
 
-  // Chuyển màn hình
+  // Chuyển màn hình, chỉ mở được khi còn đăng nhập
   void openPage(Widget page) {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => AuthGuard(builder: (_) => page)),
+    );
   }
 
   // Hai người chơi
@@ -39,6 +44,11 @@ class _HomeScreenState extends State<HomeScreen> {
         minutes: 10,
       ),
     );
+  }
+
+  // Chơi với máy
+  void playBot() {
+    openPage(BotSetupScreen(username: widget.username));
   }
 
   // Chơi Online
@@ -157,11 +167,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (confirmed != true || !mounted) return;
 
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
-      (_) => false,
-    );
+    await AppServices.instance.auth.logout();
   }
 
   // Hồ sơ cá nhân
@@ -175,62 +181,52 @@ class _HomeScreenState extends State<HomeScreen> {
         content: SizedBox(
           width: 360,
 
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              CircleAvatar(
-                radius: 45,
-                backgroundColor: AppTheme.gold,
-                foregroundColor: AppTheme.background,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                UserAvatar(name: widget.username, image: avatar, radius: 45),
 
-                child: Text(
-                  initial,
+                const SizedBox(height: 16),
+
+                Text(
+                  widget.username,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 42,
+                    fontSize: 24,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-              ),
 
-              const SizedBox(height: 16),
+                const SizedBox(height: 6),
 
-              Text(
-                widget.username,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.bold,
+                const Text(
+                  'Kỳ thủ CoTuong',
+                  style: TextStyle(color: AppTheme.muted),
                 ),
-              ),
 
-              const SizedBox(height: 6),
+                const SizedBox(height: 20),
+                const Divider(),
+                const SizedBox(height: 10),
 
-              const Text(
-                'Kỳ thủ CoTuong',
-                style: TextStyle(color: AppTheme.muted),
-              ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
 
-              const SizedBox(height: 20),
-              const Divider(),
-              const SizedBox(height: 10),
+                  children: [
+                    statistic('Trận đấu', '0'),
+                    statistic('Thắng', '0'),
+                    statistic('Thua', '0'),
+                  ],
+                ),
 
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                const SizedBox(height: 15),
 
-                children: [
-                  statistic('Trận đấu', '0'),
-                  statistic('Thắng', '0'),
-                  statistic('Thua', '0'),
-                ],
-              ),
-
-              const SizedBox(height: 15),
-
-              const Text(
-                'Dữ liệu thống kê minh họa',
-                style: TextStyle(fontSize: 12, color: AppTheme.muted),
-              ),
-            ],
+                const Text(
+                  'Dữ liệu thống kê minh họa',
+                  style: TextStyle(fontSize: 12, color: AppTheme.muted),
+                ),
+              ],
+            ),
           ),
         ),
 
@@ -329,56 +325,58 @@ class _HomeScreenState extends State<HomeScreen> {
             content: SizedBox(
               width: 380,
 
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
 
-                children: [
-                  SwitchListTile(
-                    secondary: const Icon(Icons.volume_up_outlined),
+                  children: [
+                    SwitchListTile(
+                      secondary: const Icon(Icons.volume_up_outlined),
 
-                    title: const Text('Âm thanh'),
+                      title: const Text('Âm thanh'),
 
-                    subtitle: const Text('Tùy chọn mô phỏng'),
+                      subtitle: const Text('Tùy chọn mô phỏng'),
 
-                    value: sound,
+                      value: sound,
 
-                    onChanged: (value) {
-                      update(() {
-                        sound = value;
-                      });
-                    },
-                  ),
-
-                  const Divider(),
-
-                  ListTile(
-                    leading: const Icon(
-                      Icons.palette_outlined,
-                      color: AppTheme.gold,
+                      onChanged: (value) {
+                        update(() {
+                          sound = value;
+                        });
+                      },
                     ),
 
-                    title: const Text('Giao diện bàn cờ'),
+                    const Divider(),
 
-                    subtitle: const Text('Thay đổi màu bàn cờ'),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.palette_outlined,
+                        color: AppTheme.gold,
+                      ),
 
-                    trailing: const Icon(Icons.chevron_right),
+                      title: const Text('Giao diện bàn cờ'),
 
-                    onTap: () {
-                      Navigator.pop(dialogContext);
-                      showThemes();
-                    },
-                  ),
+                      subtitle: const Text('Thay đổi màu bàn cờ'),
 
-                  const Divider(),
+                      trailing: const Icon(Icons.chevron_right),
 
-                  const ListTile(
-                    leading: Icon(Icons.info_outline),
+                      onTap: () {
+                        Navigator.pop(dialogContext);
+                        showThemes();
+                      },
+                    ),
 
-                    title: Text('Phiên bản'),
+                    const Divider(),
 
-                    subtitle: Text('CoTuong 1.0 - Front-end'),
-                  ),
-                ],
+                    const ListTile(
+                      leading: Icon(Icons.info_outline),
+
+                      title: Text('Phiên bản'),
+
+                      subtitle: Text('CoTuong 1.0 - Front-end'),
+                    ),
+                  ],
+                ),
               ),
             ),
 
@@ -403,16 +401,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       child: Row(
         children: [
-          CircleAvatar(
-            radius: 24,
-            backgroundColor: AppTheme.gold,
-            foregroundColor: AppTheme.background,
-
-            child: Text(
-              initial,
-              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
-            ),
-          ),
+          UserAvatar(name: widget.username, image: avatar),
 
           const SizedBox(width: 12),
 
@@ -541,7 +530,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  // Ba chế độ chơi chính
+  // Các chế độ chơi chính
   Widget gameMenu() {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -575,6 +564,15 @@ class _HomeScreenState extends State<HomeScreen> {
           subtitle: 'Thi đấu trên cùng một máy tính',
           symbol: '帥',
           onTap: playLocal,
+        ),
+
+        const SizedBox(height: 18),
+
+        GoldButton(
+          title: 'Chơi với máy',
+          subtitle: 'Chọn mức độ và luyện tập cùng Bot',
+          symbol: '炮',
+          onTap: playBot,
         ),
 
         const SizedBox(height: 18),
