@@ -17,6 +17,9 @@ class RoomController extends ChangeNotifier {
   Room? room;
   List<ChatMessage> messages = const [];
 
+  /// Tin của mình chưa thấy máy chủ phát lại: đang gửi hoặc gửi lỗi.
+  List<OutgoingMessage> outgoing = const [];
+
   /// Ván đấu mới nhất của phòng, kể cả ván vừa kết thúc.
   GameSnapshot? game;
 
@@ -55,6 +58,7 @@ class RoomController extends ChangeNotifier {
       room = null;
       game = null;
       messages = const [];
+      outgoing = const [];
       notifyListeners();
     }
   }
@@ -76,9 +80,18 @@ class RoomController extends ChangeNotifier {
     final roomJson = result['room'];
     final gameJson = result['game'];
     room = roomJson is Map ? Room.fromJson(Map.from(roomJson)) : null;
+    final known = {for (final m in messages) m.id};
     messages = [
       for (final m in result['messages'] as List? ?? const [])
         ChatMessage.fromJson(Map.from(m as Map)),
+    ];
+    // Tin đã tới máy chủ trong lúc mất mạng thì không còn là tin chờ.
+    for (final m in messages) {
+      if (!known.contains(m.id)) _settle(m, evenFailed: true);
+    }
+    outgoing = [
+      for (final o in outgoing)
+        if (o.status != SendStatus.sent) o,
     ];
     _setGame(
       gameJson is Map ? GameSnapshot.fromJson(Map.from(gameJson)) : null,
@@ -120,6 +133,7 @@ class RoomController extends ChangeNotifier {
         final message = ChatMessage.fromJson(data);
         if (messages.any((m) => m.id == message.id)) return;
         messages = [...messages, message];
+        _settle(message);
       case HubEventName.messageRecalled:
         messages = [
           for (final m in messages) m.id == data['id'] ? m.asRecalled() : m,
@@ -147,6 +161,7 @@ class RoomController extends ChangeNotifier {
   Future<void> _enter(Object? json) async {
     room = Room.fromJson(Map.from(json! as Map));
     messages = const [];
+    outgoing = const [];
     _setGame(null);
     notifyListeners();
     // Lấy tin nhắn đã có trong phòng trước khi mình vào.
@@ -156,6 +171,7 @@ class RoomController extends ChangeNotifier {
   Future<void> leaveRoom() async {
     room = null;
     messages = const [];
+    outgoing = const [];
     _setGame(null);
     notifyListeners();
     try {
@@ -180,8 +196,44 @@ class RoomController extends ChangeNotifier {
     if (accept) await _enter(result);
   }
 
-  Future<void> sendMessage(String text) =>
-      hub.invoke(HubMethod.sendMessage, [text]);
+  /// Tin hiện ngay với trạng thái "Đang gửi"; gửi lỗi thì nằm lại để thử lại.
+  Future<void> sendMessage(String text) async {
+    final message = OutgoingMessage(text.trim());
+    if (message.text.isEmpty) return;
+    outgoing = [...outgoing, message];
+    await resend(message);
+  }
+
+  Future<void> resend(OutgoingMessage message) async {
+    message.status = SendStatus.sending;
+    notifyListeners();
+    try {
+      await hub.invoke(HubMethod.sendMessage, [message.text]);
+      message.status = SendStatus.sent;
+    } on Exception {
+      message.status = SendStatus.failed;
+    }
+    if (outgoing.contains(message)) notifyListeners();
+  }
+
+  void discardOutgoing(OutgoingMessage message) {
+    outgoing = [
+      for (final o in outgoing)
+        if (o != message) o,
+    ];
+    notifyListeners();
+  }
+
+  /// Máy chủ đã phát lại tin của mình nên bỏ bản chờ tương ứng.
+  void _settle(ChatMessage message, {bool evenFailed = false}) {
+    if (message.sender != me) return;
+    final i = outgoing.indexWhere(
+      (o) =>
+          o.text == message.text &&
+          (evenFailed || o.status != SendStatus.failed),
+    );
+    if (i >= 0) outgoing = [...outgoing]..removeAt(i);
+  }
 
   Future<void> recallMessage(String id) =>
       hub.invoke(HubMethod.recallMessage, [id]);

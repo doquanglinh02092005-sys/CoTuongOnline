@@ -47,6 +47,10 @@ abstract class GameController extends ChangeNotifier {
   Set<int> legalTargets = const {};
   Move? hint;
 
+  /// Lỗi vừa xảy ra (nước đi sai luật, máy chủ từ chối), chỉ có giá trị trong
+  /// lúc báo cho người nghe.
+  String? error;
+
   /// Bên đang bị chiếu: true là đỏ, false là đen, null là không ai.
   bool? checkedSide;
 
@@ -80,6 +84,25 @@ abstract class GameController extends ChangeNotifier {
     return null;
   }
 
+  /// Các quân của một bên đã bị ăn, theo thứ tự Tướng, Sĩ, Tượng... đến Tốt.
+  List<ChessPiece> capturedOf(bool red) {
+    final alive = [
+      for (final p in pieces)
+        if (p.isRed == red) p.name,
+    ];
+    return [
+      for (final p in ChessPiece.initialPieces())
+        if (p.isRed == red && !alive.remove(p.name)) p,
+    ];
+  }
+
+  @protected
+  void report(String message) {
+    error = message;
+    if (hasListeners) notifyListeners();
+    error = null;
+  }
+
   int msOf(bool red) => red ? redMs : blackMs;
 
   void _tick() {
@@ -110,7 +133,23 @@ abstract class GameController extends ChangeNotifier {
       return;
     }
 
-    if (piece != null && piece.isRed == redTurn && from != (row, col)) {
+    final ownPiece = piece != null && piece.isRed == redTurn;
+    if (from != null && !ownPiece) {
+      // Vẫn giữ quân đang chọn để người chơi thử ô khác.
+      final illegal = XiangqiRules.whyIllegal(
+        XiangqiRules.toBoard(pieces),
+        from.$1 * 9 + from.$2,
+        row * 9 + col,
+      );
+      report('Nước đi sai luật: $illegal');
+      return;
+    }
+    if (piece != null && !ownPiece) {
+      report('Đang là lượt của quân ${redTurn ? "đỏ" : "đen"}.');
+      return;
+    }
+
+    if (ownPiece && from != (row, col)) {
       selected = (row, col);
       legalTargets = XiangqiRules.legalTargets(
         XiangqiRules.toBoard(pieces),
@@ -216,6 +255,12 @@ class LocalGameController extends GameController {
   int _generation = 0;
   int _saveTick = 0;
 
+  /// Mã trong danh sách ván đã lưu, để lưu lại lần sau thì ghi đè.
+  String? savedId;
+
+  /// Kết quả ván này đã được tính vào thống kê chưa.
+  bool counted = false;
+
   LocalGameController({
     required int minutes,
     this.prefs,
@@ -238,38 +283,52 @@ class LocalGameController extends GameController {
     final raw = prefs.getString(_storageKey);
     if (raw == null) return null;
     try {
-      final json = jsonDecode(raw) as Map<String, dynamic>;
-      final level = json['bot'] as String?;
-      final game = LocalGameController(
-        minutes: json['minutes'] as int,
-        prefs: prefs,
-        botLevel: level == null ? null : BotLevel.values.byName(level),
-        humanIsRed: json['humanIsRed'] as bool,
-        opponent: json['opponent'] as String,
-        mode: json['mode'] as String,
+      return fromJson(
+        jsonDecode(raw) as Map<String, dynamic>,
+        prefs,
         engine: engine,
       );
-      game._generation++;
-      game._thinking = false;
-      game.replay([
-        for (final m in json['moves'] as List) Move.fromJson(m as List),
-      ]);
-      game._clocks.addAll([
-        for (final c in json['clocks'] as List)
-          ((c as List)[0] as int, c[1] as int),
-      ]);
-      game.syncClock(
-        json['redMs'] as int,
-        json['blackMs'] as int,
-        DateTime.now(),
-      );
-      game._save();
-      game._askBot();
-      return game;
     } catch (_) {
       prefs.remove(_storageKey);
       return null;
     }
+  }
+
+  /// Dựng lại ván từ [toJson] và chơi tiếp ngay.
+  static LocalGameController fromJson(
+    Map<String, dynamic> json,
+    SharedPreferences prefs, {
+    BotEngine? engine,
+  }) {
+    final level = json['bot'] as String?;
+    final game = LocalGameController(
+      minutes: json['minutes'] as int,
+      prefs: prefs,
+      botLevel: level == null ? null : BotLevel.values.byName(level),
+      humanIsRed: json['humanIsRed'] as bool,
+      opponent: json['opponent'] as String,
+      mode: json['mode'] as String,
+      engine: engine,
+    );
+    game.savedId = json['savedId'] as String?;
+    game.counted = json['counted'] as bool? ?? false;
+    game._generation++;
+    game._thinking = false;
+    game.replay([
+      for (final m in json['moves'] as List) Move.fromJson(m as List),
+    ]);
+    game._clocks.addAll([
+      for (final c in json['clocks'] as List)
+        ((c as List)[0] as int, c[1] as int),
+    ]);
+    game.syncClock(
+      json['redMs'] as int,
+      json['blackMs'] as int,
+      DateTime.now(),
+    );
+    game._save();
+    game._askBot();
+    return game;
   }
 
   static void clear(SharedPreferences prefs) => prefs.remove(_storageKey);
@@ -372,6 +431,8 @@ class LocalGameController extends GameController {
     _thinking = false;
     result = null;
     _clocks.clear();
+    savedId = null;
+    counted = false;
     replay(const []);
     syncClock(minutes * 60000, minutes * 60000, DateTime.now());
     _save();
@@ -394,23 +455,24 @@ class LocalGameController extends GameController {
       prefs.remove(_storageKey);
       return;
     }
-    prefs.setString(
-      _storageKey,
-      jsonEncode({
-        'minutes': minutes,
-        'bot': botLevel?.name,
-        'humanIsRed': humanIsRed,
-        'opponent': opponent,
-        'mode': mode,
-        'moves': [for (final m in moves) m.toJson()],
-        'clocks': [
-          for (final c in _clocks) [c.$1, c.$2],
-        ],
-        'redMs': redMs,
-        'blackMs': blackMs,
-      }),
-    );
+    prefs.setString(_storageKey, jsonEncode(toJson()));
   }
+
+  Map<String, dynamic> toJson() => {
+    'minutes': minutes,
+    'bot': botLevel?.name,
+    'humanIsRed': humanIsRed,
+    'opponent': opponent,
+    'mode': mode,
+    'moves': [for (final m in moves) m.toJson()],
+    'clocks': [
+      for (final c in _clocks) [c.$1, c.$2],
+    ],
+    'redMs': redMs,
+    'blackMs': blackMs,
+    'savedId': savedId,
+    'counted': counted,
+  };
 
   /// Người chơi chủ động thoát trận, không khôi phục nữa.
   void discard() {
@@ -431,7 +493,6 @@ class OnlineGameController extends GameController {
 
   /// Nước vừa gửi, chờ máy chủ xác nhận; khóa bàn cờ trong lúc chờ.
   bool _sending = false;
-  String? error;
   GameSnapshot _snapshot;
 
   OnlineGameController(this.room)
@@ -508,9 +569,7 @@ class OnlineGameController extends GameController {
     try {
       await room.hub.invoke(method, [_snapshot.gameId, ...args]);
     } on Exception catch (e) {
-      error = '$e';
-      if (hasListeners) notifyListeners();
-      error = null;
+      report('$e');
     }
   }
 

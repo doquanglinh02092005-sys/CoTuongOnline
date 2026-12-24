@@ -37,3 +37,14 @@ class ChatMessage {
     recalled: true,
   );
 }
+
+enum SendStatus { sending, sent, failed }
+
+/// Tin mình vừa gửi, chưa nhận lại từ máy chủ.
+class OutgoingMessage {
+  final String text;
+  final DateTime createdAt = DateTime.now();
+  SendStatus status = SendStatus.sending;
+
+  OutgoingMessage(this.text);
+}

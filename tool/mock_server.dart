@@ -54,7 +54,7 @@ class MockServer {
         request.headers.value('origin') ?? '*',
       )
       ..set('Access-Control-Allow-Credentials', 'true')
-      ..set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+      ..set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
       ..set(
         'Access-Control-Allow-Headers',
         request.headers.value('access-control-request-headers') ?? '*',
@@ -128,6 +128,20 @@ class MockServer {
           result = demo.login(field('username'), field('password')).toJson();
         case '/api/auth/refresh':
           result = demo.refresh(field('refreshToken')).toJson();
+        case '/api/users/me' when request.method == 'PUT':
+          result = demo
+              .updateProfile(
+                _bearer(request),
+                ProfileUpdate(
+                  phone: field('phone'),
+                  birthDate: DateTime.tryParse(
+                    body['birthDate'] as String? ?? '',
+                  ),
+                  gender: body['gender'] as String?,
+                  avatar: body['avatar'] as String?,
+                ),
+              )
+              .toJson();
         default:
           await _json(response, 404, {'message': 'Không có $path'});
           return;

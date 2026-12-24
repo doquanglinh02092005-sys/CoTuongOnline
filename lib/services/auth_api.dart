@@ -28,6 +28,28 @@ class RegisterData {
   };
 }
 
+/// Phần hồ sơ người dùng tự sửa được. Trường null nghĩa là để trống.
+class ProfileUpdate {
+  final String phone;
+  final DateTime? birthDate;
+  final String? gender;
+  final String? avatar;
+
+  const ProfileUpdate({
+    required this.phone,
+    this.birthDate,
+    this.gender,
+    this.avatar,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'phone': phone,
+    'birthDate': dateToJson(birthDate),
+    'gender': gender,
+    'avatar': avatar,
+  };
+}
+
 class AuthTokens {
   final String accessToken;
   final String refreshToken;
@@ -46,6 +68,13 @@ class AuthTokens {
     refreshToken: json['refreshToken'] as String,
     expiresAt: DateTime.parse(json['expiresAt'] as String),
     user: AppUser.fromJson(Map<String, dynamic>.from(json['user'] as Map)),
+  );
+
+  AuthTokens withUser(AppUser user) => AuthTokens(
+    accessToken: accessToken,
+    refreshToken: refreshToken,
+    expiresAt: expiresAt,
+    user: user,
   );
 
   Map<String, dynamic> toJson() => {
@@ -79,9 +108,12 @@ abstract interface class AuthApi {
   Future<AuthTokens> login(String username, String password);
   Future<AuthTokens> refresh(String refreshToken);
   Future<void> logout(String refreshToken);
+
+  /// Lưu hồ sơ của người đang đăng nhập, trả về hồ sơ sau khi lưu.
+  Future<AppUser> updateProfile(String accessToken, ProfileUpdate data);
 }
 
-/// Gọi REST API đăng ký, đăng nhập. Đường dẫn là tên tạm, sửa trong lớp này
+/// Gọi REST API đăng ký, đăng nhập, hồ sơ. Đường dẫn là tên tạm, sửa trong lớp này
 /// khi nhóm Backend chốt.
 class HttpAuthApi implements AuthApi {
   final String baseUrl;
@@ -120,18 +152,38 @@ class HttpAuthApi implements AuthApi {
   Future<void> logout(String refreshToken) =>
       _post('/api/auth/logout', {'refreshToken': refreshToken});
 
-  Future<Map<String, dynamic>> _post(
+  @override
+  Future<AppUser> updateProfile(String accessToken, ProfileUpdate data) async =>
+      AppUser.fromJson(
+        await _send(
+          'PUT',
+          '/api/users/me',
+          data.toJson(),
+          accessToken: accessToken,
+        ),
+      );
+
+  Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) =>
+      _send('POST', path, body);
+
+  Future<Map<String, dynamic>> _send(
+    String method,
     String path,
-    Map<String, dynamic> body,
-  ) async {
+    Map<String, dynamic> body, {
+    String? accessToken,
+  }) async {
+    final request = http.Request(method, Uri.parse('$baseUrl$path'))
+      ..headers['Content-Type'] = 'application/json'
+      ..body = jsonEncode(body);
+    if (accessToken != null) {
+      request.headers['Authorization'] = 'Bearer $accessToken';
+    }
+
     final http.Response response;
     try {
       response = await _client
-          .post(
-            Uri.parse('$baseUrl$path'),
-            headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 15));
     } catch (_) {
       throw const ApiException(

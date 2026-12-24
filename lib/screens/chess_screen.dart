@@ -9,6 +9,7 @@ import '../services/room_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/call_buttons.dart';
 import '../widgets/chat_panel.dart';
+import '../widgets/captured_pieces.dart';
 import '../widgets/chess_board.dart';
 import '../widgets/user_avatar.dart';
 
@@ -72,7 +73,15 @@ class _ChessScreenState extends State<ChessScreen> {
       widget.room == null ||
       widget.room!.hub.status.value == HubStatus.connected;
 
-  int get unread => (widget.room?.messages.length ?? 0) - seenMessages;
+  /// Tin chưa đọc của đối thủ, không tính tin của mình và tin đã thu hồi.
+  int get unread {
+    final room = widget.room;
+    if (room == null) return 0;
+    return room.messages
+        .skip(seenMessages)
+        .where((m) => m.sender != room.me && !m.recalled)
+        .length;
+  }
 
   @override
   void initState() {
@@ -107,7 +116,7 @@ class _ChessScreenState extends State<ChessScreen> {
   }
 
   void onGame() {
-    final error = online?.error;
+    final error = game.error;
     if (error != null) showMessage(error);
 
     if (game.isOver && !wasOver) {
@@ -116,6 +125,16 @@ class _ChessScreenState extends State<ChessScreen> {
       });
     }
     wasOver = game.isOver;
+
+    // Mỗi ván với máy chỉ tính kết quả một lần, kể cả khi đi lại sau khi thua.
+    final bot = local;
+    if (bot != null && bot.vsBot && bot.isOver && !bot.counted) {
+      bot.counted = true;
+      AppServices.instance.games.addBotResult(
+        bot.botLevel!,
+        won: bot.result!.redWon == bot.humanIsRed,
+      );
+    }
 
     // Cảnh báo một lần khi đồng hồ của mình sắp hết.
     final side = game.mySide ?? game.redTurn;
@@ -225,6 +244,48 @@ class _ChessScreenState extends State<ChessScreen> {
     }
   }
 
+  // Lưu ván vào danh sách "Ván đã lưu"
+  void saveGame() {
+    final again = local!.savedId != null;
+    AppServices.instance.games.save(local!);
+    showMessage(
+      again ? 'Đã cập nhật ván đã lưu.' : 'Đã lưu ván. Xem ở mục "Ván đã lưu".',
+    );
+  }
+
+  // Hỏi khi thoát ván đang chơi trên máy; giữ ván thì chơi tiếp được sau
+  Future<bool> confirmLeaveLocal() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Thoát trận'),
+        content: const Text('Bạn có muốn thoát khỏi trận đấu?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Hủy'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'drop'),
+            style: TextButton.styleFrom(foregroundColor: AppTheme.danger),
+            child: const Text('Bỏ ván'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, 'keep'),
+            child: Text(vsBot ? 'Để chơi tiếp sau' : 'Lưu và thoát'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return false;
+    // Máy có thể vừa đi nước kết thúc ván trong lúc hộp thoại đang mở.
+    if (choice == 'keep' && !game.isOver) {
+      final games = AppServices.instance.games;
+      vsBot ? games.pause(local!) : games.save(local!);
+    }
+    return true;
+  }
+
   // Xác nhận thoát trận
   Future<void> exitGame() async {
     final room = widget.room;
@@ -241,12 +302,16 @@ class _ChessScreenState extends State<ChessScreen> {
       return;
     }
 
-    if (game.isOver ||
-        await confirm(
-          'Thoát trận',
-          'Bạn có muốn thoát khỏi trận đấu?',
-          'Thoát',
-        )) {
+    final leaving =
+        game.isOver ||
+        (game.moves.isEmpty
+            ? await confirm(
+                'Thoát trận',
+                'Bạn có muốn thoát khỏi trận đấu?',
+                'Thoát',
+              )
+            : await confirmLeaveLocal());
+    if (leaving) {
       if (!mounted) return;
       local!.discard();
       Navigator.pop(context);
@@ -545,6 +610,22 @@ class _ChessScreenState extends State<ChessScreen> {
     );
   }
 
+  // Quân bị ăn của từng bên
+  Widget capturedPanel() {
+    return panel(
+      'Quân bị ăn',
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final red in [!bottomIsRed, bottomIsRed]) ...[
+            CapturedPieces(red: red, pieces: game.capturedOf(red)),
+            if (red != bottomIsRed) const SizedBox(height: 10),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget historyPanel() {
     final history = game.history;
     return panel(
@@ -652,6 +733,12 @@ class _ChessScreenState extends State<ChessScreen> {
       ] else
         outlined('Hoàn tác', Icons.undo, game.canUndo ? game.undo : null),
       const SizedBox(height: 10),
+      outlined(
+        'Lưu ván',
+        Icons.bookmark_add_outlined,
+        game.isOver || game.moves.isEmpty ? null : saveGame,
+      ),
+      const SizedBox(height: 10),
       ElevatedButton.icon(
         onPressed: resetGame,
         icon: const Icon(Icons.refresh),
@@ -675,12 +762,14 @@ class _ChessScreenState extends State<ChessScreen> {
       children: [
         ...actions(),
         const SizedBox(height: 12),
+        capturedPanel(),
+        const SizedBox(height: 12),
         infoPanel(),
         if (withChat) ...[
           const SizedBox(height: 12),
           panel(
             'Trò chuyện',
-            SizedBox(height: 240, child: ChatPanel(room: widget.room!)),
+            SizedBox(height: 300, child: ChatPanel(room: widget.room!)),
           ),
         ],
         const SizedBox(height: 12),
@@ -834,6 +923,8 @@ class _ChessScreenState extends State<ChessScreen> {
     final room = widget.room;
     final size = MediaQuery.sizeOf(context);
     final chatInPanel = size.width >= 850 && size.height >= 536;
+    // Khung chat luôn hiện bên cạnh bàn cờ thì coi như đã đọc.
+    if (chatInPanel) seenMessages = room?.messages.length ?? 0;
 
     return PopScope(
       canPop: false,
