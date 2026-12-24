@@ -5,6 +5,27 @@ import '../services/realtime_hub.dart';
 import '../services/room_controller.dart';
 import '../theme/app_theme.dart';
 
+const _quickPhrases = [
+  'Chào bạn!',
+  'Chúc may mắn!',
+  'Nước hay lắm!',
+  'Đợi mình chút nhé.',
+  'Bạn đi nhanh giúp mình nhé.',
+  'Chiếu tướng nè!',
+  'Ván hay quá!',
+  'Làm ván nữa nhé?',
+  'Cảm ơn bạn!',
+];
+
+const _emojis = [
+  '😀', '😁', '😂', '🤣', '😊', '😍', '😎', '🤔', //
+  '😅', '😭', '😡', '😱', '😴', '🥳', '😏', '🙄',
+  '👍', '👎', '👏', '🙏', '💪', '🤝', '👋', '✌️',
+  '❤️', '🔥', '🎉', '🏆', '💯', '⚡', '⏰', '♟️',
+];
+
+enum _Tray { none, emoji, phrases }
+
 /// Khung chat dùng chung cho phòng chờ và ván đấu.
 class ChatPanel extends StatefulWidget {
   final RoomController room;
@@ -16,12 +37,18 @@ class ChatPanel extends StatefulWidget {
 }
 
 class _ChatPanelState extends State<ChatPanel> {
+  static const maxLength = 300;
+
   final input = TextEditingController();
   final focus = FocusNode();
   final scroll = ScrollController();
 
-  late int count = widget.room.messages.length;
-  bool hasNew = false;
+  late int count = total;
+  late int known = widget.room.messages.length;
+  int newCount = 0;
+  _Tray tray = _Tray.none;
+
+  int get total => widget.room.messages.length + widget.room.outgoing.length;
 
   @override
   void initState() {
@@ -45,20 +72,24 @@ class _ChatPanelState extends State<ChatPanel> {
       scroll.position.maxScrollExtent - scroll.offset < 60;
 
   void onScroll() {
-    if (hasNew && nearEnd) setState(() => hasNew = false);
+    if (newCount > 0 && nearEnd) setState(() => newCount = 0);
   }
 
   void onRoom() {
     final messages = widget.room.messages;
-    if (messages.length > count) {
-      // Đang đọc tin cũ thì không kéo xuống, chỉ báo có tin mới.
-      if (nearEnd || messages.last.sender == widget.room.me) {
+    if (total > count) {
+      // Đang đọc tin cũ thì không kéo xuống, chỉ đếm số tin mới.
+      if (nearEnd || widget.room.outgoing.isNotEmpty) {
         scrollToEnd();
       } else {
-        hasNew = true;
+        newCount += messages
+            .skip(known)
+            .where((m) => m.sender != widget.room.me)
+            .length;
       }
     }
-    count = messages.length;
+    count = total;
+    known = messages.length;
     setState(() {});
   }
 
@@ -88,21 +119,35 @@ class _ChatPanelState extends State<ChatPanel> {
     }
   }
 
-  Future<void> send() async {
+  void send() {
     final text = input.text.trim();
     if (text.isEmpty) return;
     input.clear();
     focus.requestFocus();
-    await run(() async {
-      try {
-        await widget.room.sendMessage(text);
-      } on HubException {
-        // Trả lại nội dung để người dùng không phải gõ lại.
-        if (mounted && input.text.isEmpty) input.text = text;
-        rethrow;
-      }
-    });
+    // Gửi lỗi thì tin nằm lại trong khung chat kèm nút gửi lại.
+    widget.room.sendMessage(text);
   }
+
+  void sendPhrase(String text) {
+    setState(() => tray = _Tray.none);
+    widget.room.sendMessage(text);
+  }
+
+  // Chèn emoji vào đúng chỗ con trỏ
+  void insertEmoji(String emoji) {
+    final text = input.text;
+    final at = input.selection;
+    final start = at.isValid ? at.start : text.length;
+    final end = at.isValid ? at.end : text.length;
+    if (text.length - (end - start) + emoji.length > maxLength) return;
+    input.value = TextEditingValue(
+      text: text.replaceRange(start, end, emoji),
+      selection: TextSelection.collapsed(offset: start + emoji.length),
+    );
+  }
+
+  void toggle(_Tray value) =>
+      setState(() => tray = tray == value ? _Tray.none : value);
 
   Future<void> confirmRecall(ChatMessage message) async {
     final confirmed = await showDialog<bool>(
@@ -127,11 +172,144 @@ class _ChatPanelState extends State<ChatPanel> {
     }
   }
 
+  static String timeOf(DateTime at) =>
+      '${at.hour.toString().padLeft(2, '0')}:'
+      '${at.minute.toString().padLeft(2, '0')}';
+
+  // Giờ và trạng thái gửi dưới tin của mình
+  Widget sendStatus(DateTime at, SendStatus status) {
+    final (icon, label, color) = switch (status) {
+      SendStatus.sending => (Icons.schedule, 'Đang gửi', AppTheme.muted),
+      SendStatus.sent => (Icons.done, 'Đã gửi', AppTheme.muted),
+      SendStatus.failed => (
+        Icons.error_outline,
+        'Chưa gửi được',
+        AppTheme.danger,
+      ),
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            '${timeOf(at)} · $label',
+            style: TextStyle(fontSize: 10, color: color),
+          ),
+        ),
+        const SizedBox(width: 3),
+        Icon(icon, size: 12, color: color),
+      ],
+    );
+  }
+
+  // Tin đang gửi hoặc gửi lỗi
+  Widget outgoingBubble(OutgoingMessage message) {
+    final failed = message.status == SendStatus.failed;
+    return Row(
+      key: ObjectKey(message),
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        if (failed) ...[
+          IconButton(
+            onPressed: () => widget.room.discardOutgoing(message),
+            tooltip: 'Bỏ tin này',
+            iconSize: 16,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close, color: AppTheme.muted),
+          ),
+          IconButton(
+            onPressed: () => widget.room.resend(message),
+            tooltip: 'Gửi lại',
+            iconSize: 16,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.refresh, color: AppTheme.gold),
+          ),
+        ],
+        Flexible(
+          child: Container(
+            margin: const EdgeInsets.symmetric(vertical: 3),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFF6B4E2E),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: failed ? AppTheme.danger : Colors.transparent,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(message.text, style: const TextStyle(fontSize: 13)),
+                sendStatus(message.createdAt, message.status),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget trayPanel() {
+    return Container(
+      height: 104,
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF241C17),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF67513D)),
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: tray == _Tray.emoji
+            ? Wrap(
+                children: [
+                  for (final emoji in _emojis)
+                    InkWell(
+                      onTap: () => insertEmoji(emoji),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(6),
+                        child: Text(
+                          emoji,
+                          style: const TextStyle(fontSize: 20),
+                        ),
+                      ),
+                    ),
+                ],
+              )
+            : Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final text in _quickPhrases)
+                    ActionChip(
+                      onPressed: () => sendPhrase(text),
+                      visualDensity: VisualDensity.compact,
+                      label: Text(text, style: const TextStyle(fontSize: 12)),
+                    ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget trayButton(_Tray value, IconData icon, String tooltip, bool online) {
+    return IconButton(
+      onPressed: online ? () => toggle(value) : null,
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      icon: Icon(
+        icon,
+        size: 21,
+        color: tray == value ? AppTheme.gold : AppTheme.muted,
+      ),
+    );
+  }
+
   Widget bubble(ChatMessage message) {
     final mine = message.sender == widget.room.me;
-    final time =
-        '${message.sentAt.hour.toString().padLeft(2, '0')}:'
-        '${message.sentAt.minute.toString().padLeft(2, '0')}';
+    final time = timeOf(message.sentAt);
 
     return Row(
       key: ValueKey(message.id),
@@ -173,10 +351,13 @@ class _ChatPanelState extends State<ChatPanel> {
                     color: message.recalled ? AppTheme.muted : Colors.white,
                   ),
                 ),
-                Text(
-                  mine ? time : '${message.sender} · $time',
-                  style: const TextStyle(fontSize: 10, color: AppTheme.muted),
-                ),
+                if (mine && !message.recalled)
+                  sendStatus(message.sentAt, SendStatus.sent)
+                else
+                  Text(
+                    mine ? time : '${message.sender} · $time',
+                    style: const TextStyle(fontSize: 10, color: AppTheme.muted),
+                  ),
               ],
             ),
           ),
@@ -195,7 +376,7 @@ class _ChatPanelState extends State<ChatPanel> {
         Expanded(
           child: Stack(
             children: [
-              if (messages.isEmpty)
+              if (total == 0)
                 const Center(
                   child: Text(
                     'Chưa có tin nhắn',
@@ -206,9 +387,14 @@ class _ChatPanelState extends State<ChatPanel> {
                 // Dựng hết danh sách để cuộn xuống cuối luôn chính xác.
                 SingleChildScrollView(
                   controller: scroll,
-                  child: Column(children: messages.map(bubble).toList()),
+                  child: Column(
+                    children: [
+                      ...messages.map(bubble),
+                      ...widget.room.outgoing.map(outgoingBubble),
+                    ],
+                  ),
                 ),
-              if (hasNew)
+              if (newCount > 0)
                 Positioned(
                   bottom: 4,
                   left: 0,
@@ -217,7 +403,7 @@ class _ChatPanelState extends State<ChatPanel> {
                     child: ActionChip(
                       onPressed: scrollToEnd,
                       avatar: const Icon(Icons.arrow_downward, size: 16),
-                      label: const Text('Tin nhắn mới'),
+                      label: Text('$newCount tin nhắn mới'),
                     ),
                   ),
                 ),
@@ -225,24 +411,48 @@ class _ChatPanelState extends State<ChatPanel> {
           ),
         ),
         const SizedBox(height: 8),
-        TextField(
-          controller: input,
-          focusNode: focus,
-          enabled: online,
-          maxLength: 300,
-          textInputAction: TextInputAction.send,
-          onSubmitted: (_) => send(),
-          decoration: InputDecoration(
-            hintText: online ? 'Nhập tin nhắn...' : 'Đang kết nối lại...',
-            counterText: '',
-            isDense: true,
-            contentPadding: const EdgeInsets.all(12),
-            suffixIcon: IconButton(
-              onPressed: online ? send : null,
-              tooltip: 'Gửi',
-              icon: const Icon(Icons.send, color: AppTheme.gold, size: 20),
+        if (tray != _Tray.none) trayPanel(),
+        Row(
+          children: [
+            trayButton(
+              _Tray.emoji,
+              Icons.emoji_emotions_outlined,
+              'Emoji',
+              online,
             ),
-          ),
+            trayButton(
+              _Tray.phrases,
+              Icons.quickreply_outlined,
+              'Câu chat nhanh',
+              online,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: TextField(
+                controller: input,
+                focusNode: focus,
+                enabled: online,
+                maxLength: maxLength,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => send(),
+                decoration: InputDecoration(
+                  hintText: online ? 'Nhập tin nhắn...' : 'Đang kết nối lại...',
+                  counterText: '',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.all(12),
+                  suffixIcon: IconButton(
+                    onPressed: online ? send : null,
+                    tooltip: 'Gửi',
+                    icon: const Icon(
+                      Icons.send,
+                      color: AppTheme.gold,
+                      size: 20,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );

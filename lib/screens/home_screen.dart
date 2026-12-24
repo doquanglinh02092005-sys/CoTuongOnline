@@ -11,6 +11,8 @@ import 'chess_screen.dart';
 import 'setup_screen.dart';
 import 'matchmaking_screen.dart';
 import 'friend_room_screen.dart';
+import 'profile_screen.dart';
+import 'saved_games_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final String username;
@@ -172,96 +174,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Hồ sơ cá nhân
   void showProfile() {
-    showDialog(
-      context: context,
-
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Hồ sơ cá nhân'),
-
-        content: SizedBox(
-          width: 360,
-
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                UserAvatar(name: widget.username, image: avatar, radius: 45),
-
-                const SizedBox(height: 16),
-
-                Text(
-                  widget.username,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-
-                const SizedBox(height: 6),
-
-                const Text(
-                  'Kỳ thủ CoTuong',
-                  style: TextStyle(color: AppTheme.muted),
-                ),
-
-                const SizedBox(height: 20),
-                const Divider(),
-                const SizedBox(height: 10),
-
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-
-                  children: [
-                    statistic('Trận đấu', '0'),
-                    statistic('Thắng', '0'),
-                    statistic('Thua', '0'),
-                  ],
-                ),
-
-                const SizedBox(height: 15),
-
-                const Text(
-                  'Dữ liệu thống kê minh họa',
-                  style: TextStyle(fontSize: 12, color: AppTheme.muted),
-                ),
-              ],
-            ),
-          ),
-        ),
-
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(dialogContext);
-            },
-            child: const Text('Đóng'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget statistic(String label, String value) {
-    return Column(
-      children: [
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 25,
-            fontWeight: FontWeight.bold,
-            color: AppTheme.gold,
-          ),
-        ),
-
-        const SizedBox(height: 4),
-
-        Text(
-          label,
-          style: const TextStyle(color: AppTheme.muted, fontSize: 12),
-        ),
-      ],
-    );
+    openPage(const ProfileScreen());
   }
 
   // Lịch sử thi đấu
@@ -611,6 +524,13 @@ class _HomeScreenState extends State<HomeScreen> {
               label: 'Lịch sử',
               icon: Icons.history,
               action: showHistory,
+            ),
+
+            quickAction(
+              label: 'Ván đã lưu',
+              icon: Icons.bookmarks_outlined,
+              action: () =>
+                  openPage(SavedGamesScreen(username: widget.username)),
             ),
 
             quickAction(

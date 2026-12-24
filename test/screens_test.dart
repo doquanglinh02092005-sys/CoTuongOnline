@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:co_tuong/app_shell.dart';
 import 'package:co_tuong/demo/demo_client.dart';
 import 'package:co_tuong/demo/demo_server.dart';
+import 'package:co_tuong/game/game_controller.dart';
 import 'package:co_tuong/screens/bot_setup_screen.dart';
 import 'package:co_tuong/screens/chess_screen.dart';
 import 'package:co_tuong/screens/home_screen.dart';
@@ -182,6 +183,101 @@ void main() {
     await close(t);
   });
 
+  testWidgets('chơi với máy: báo sai luật, để dở, tiếp tục, lưu và tải ván', (
+    t,
+  ) async {
+    await open(t, const Size(1366, 1000));
+    await logIn(t);
+    await tapText(t, 'Chơi với máy');
+    expect(find.text('Thống kê với máy'), findsOneWidget);
+    await tapText(t, 'BẮT ĐẦU');
+
+    LocalGameController game() =>
+        t.widget<ChessScreen>(find.byType(ChessScreen)).controller!;
+    game().tapSquare(9, 0);
+    game().tapSquare(5, 5);
+    await settle(t);
+    expect(find.textContaining('Nước đi sai luật: Xe'), findsOneWidget);
+    game().tapSquare(9, 0);
+
+    // Pháo đỏ ăn Mã đen.
+    game().tapSquare(7, 1);
+    game().tapSquare(0, 1);
+    await settle(t);
+    expect(find.text('Quân đen mất: 1'), findsOneWidget);
+    final moves = game().moves.length;
+
+    await tapText(t, 'Lưu ván');
+    await tapText(t, 'Thoát trận');
+    await tapText(t, 'Để chơi tiếp sau');
+    expect(find.byType(HomeScreen), findsOneWidget);
+
+    await tapText(t, 'Chơi với máy');
+    await tapText(t, 'TIẾP TỤC VÁN DỞ');
+    expect(game().moves.length, greaterThanOrEqualTo(moves));
+    await tapText(t, 'Đầu hàng');
+    await tapText(t, 'Đầu hàng');
+    expect(find.text('BẠN THUA'), findsOneWidget);
+    await tapText(t, 'Xem bàn cờ');
+    final stats = AppServices.instance.games.botStats;
+    expect(stats.values.map((s) => s.losses), [1, 0, 0]);
+    await tapText(t, 'Thoát trận');
+
+    await t.tap(find.byTooltip('Ván đã lưu'));
+    await settle(t);
+    await tapText(t, 'Chơi tiếp');
+    expect(game().moves, hasLength(greaterThanOrEqualTo(moves)));
+    await tapText(t, 'Thoát trận');
+    await tapText(t, 'Bỏ ván');
+    await t.tap(find.byTooltip('Ván đã lưu'));
+    await settle(t);
+    await t.tap(find.byTooltip('Xóa ván'));
+    await settle(t);
+    await tapText(t, 'Xóa ván');
+    expect(find.text('Chưa có ván nào được lưu'), findsOneWidget);
+    await close(t);
+  });
+
+  testWidgets('chat: badge chưa đọc, emoji, câu nhanh, gửi lỗi', (t) async {
+    await open(t, const Size(360, 640));
+    await logIn(t);
+    final app = AppServices.instance;
+    final other = services();
+    other.auth.login('banbe', '123456', remember: false).ignore();
+    await settle(t);
+    await app.room.createRoom(10);
+    await other.room.joinRoom(app.room.room!.code);
+    await other.room.setReady(true);
+    await app.room.startGame();
+    await settle(t);
+
+    await other.room.sendMessage('xin chào');
+    await other.room.sendMessage('bạn ơi');
+    await settle(t);
+    expect(find.text('2'), findsWidgets);
+    await t.tap(find.byTooltip('Trò chuyện'));
+    await settle(t);
+    await t.tap(find.byTooltip('Câu chat nhanh'));
+    await settle(t);
+    await tapText(t, 'Chào bạn!');
+    expect(other.room.messages.last.text, 'Chào bạn!');
+    expect(find.textContaining('Đã gửi'), findsOneWidget);
+    await t.tap(find.byTooltip('Emoji'));
+    await settle(t);
+    await tapText(t, '😀');
+    await t.tap(find.byTooltip('Gửi'));
+    await settle(t);
+    expect(other.room.messages.last.text, '😀');
+    expect(app.room.outgoing, isEmpty);
+
+    await app.hub.disconnect();
+    await app.room.sendMessage('mất mạng');
+    await settle(t);
+    expect(find.textContaining('Chưa gửi được'), findsOneWidget);
+    other.dispose();
+    await close(t);
+  });
+
   testWidgets('nút Back của hệ thống hỏi trước khi thoát trận', (t) async {
     await open(t, const Size(1366, 768));
     await logIn(t);
@@ -202,11 +298,25 @@ void main() {
     testWidgets('không tràn giao diện ở $size', (t) async {
       await open(t, size);
       await logIn(t);
-      for (final tip in ['Hồ sơ cá nhân', 'Cài đặt']) {
-        await t.tap(find.byTooltip(tip).first);
-        await settle(t);
-        await tapText(t, tip == 'Cài đặt' ? 'Hoàn tất' : 'Đóng');
-      }
+      await t.tap(find.byTooltip('Hồ sơ cá nhân'));
+      await settle(t);
+      await tapText(t, 'CHỈNH SỬA HỒ SƠ');
+      await t.enterText(find.byType(TextFormField).first, '123');
+      await t.enterText(find.byType(TextFormField).last, '31022005');
+      await tapText(t, 'LƯU THAY ĐỔI');
+      expect(find.textContaining('Số điện thoại gồm'), findsOneWidget);
+      expect(find.textContaining('Ngày sinh không hợp lệ'), findsOneWidget);
+      await t.ensureVisible(find.byTooltip('Chọn trên lịch'));
+      await t.tap(find.byTooltip('Chọn trên lịch'));
+      await settle(t);
+      await tapText(t, 'Hủy');
+      await tapText(t, 'Hủy');
+      await tapText(t, 'Bỏ thay đổi');
+      await t.pageBack();
+      await settle(t);
+      await t.tap(find.byTooltip('Cài đặt').first);
+      await settle(t);
+      await tapText(t, 'Hoàn tất');
 
       await tapText(t, 'Chơi với máy');
       expect(find.byType(BotSetupScreen), findsOneWidget);

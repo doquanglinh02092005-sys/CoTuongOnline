@@ -22,7 +22,7 @@ class DemoError implements Exception {
 typedef DemoSender = void Function(String event, Map<String, dynamic> data);
 
 class _Account {
-  final AppUser user;
+  AppUser user;
   final String password;
   bool verified;
 
@@ -151,6 +151,36 @@ class DemoServer {
     }
     // Máy chủ demo mất dữ liệu khi khởi động lại nhưng vẫn nhận token cũ.
     return _tokensFor(_accounts[username]?.user ?? AppUser(username: username));
+  }
+
+  AppUser updateProfile(String token, ProfileUpdate data) {
+    final username = userOfToken(token);
+    if (username == null) {
+      throw const ApiException(401, 'Phiên đăng nhập đã hết hạn.');
+    }
+    final phoneTaken =
+        data.phone.isNotEmpty &&
+        _accounts.values.any(
+          (a) => a.user.username != username && a.user.phone == data.phone,
+        );
+    if (phoneTaken) {
+      throw const ApiException(400, 'Thông tin hồ sơ chưa hợp lệ.', {
+        'phone': 'Số điện thoại đã được dùng cho tài khoản khác',
+      });
+    }
+    final account = _accounts[username];
+    final old = account?.user ?? AppUser(username: username);
+    final user = AppUser(
+      username: username,
+      fullName: old.fullName,
+      email: old.email,
+      phone: data.phone,
+      birthDate: data.birthDate,
+      gender: data.gender,
+      avatar: data.avatar,
+    );
+    account?.user = user;
+    return user;
   }
 
   AuthTokens _tokensFor(AppUser user) {

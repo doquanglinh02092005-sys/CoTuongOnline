@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../call/call_controller.dart';
 import '../demo/demo_client.dart';
 import '../demo/demo_server.dart';
+import '../game/local_game_store.dart';
 import 'app_config.dart';
 import 'auth_api.dart';
 import 'auth_session.dart';
@@ -19,6 +20,9 @@ class AppServices {
   final RealtimeHub hub;
   final RoomController room;
   final CallController call;
+
+  /// Ván đã lưu và thống kê của người đang đăng nhập trên máy này.
+  LocalGameStore get games => LocalGameStore(prefs, room.me);
 
   AppServices._(this.prefs, this.auth, this.hub, this.room, this.call);
 
@@ -42,7 +46,7 @@ class AppServices {
       DemoFriend(server);
       return AppServices(
         prefs: prefs,
-        api: DemoAuthApi(server),
+        api: DemoAuthApi(server, prefs),
         createHub: (auth) => DemoHub(server, auth.validAccessToken),
       );
     }

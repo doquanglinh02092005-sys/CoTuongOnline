@@ -88,6 +88,22 @@ class AuthSession extends ChangeNotifier {
     }
   }
 
+  /// Lưu hồ sơ lên máy chủ rồi cập nhật người dùng trong phiên.
+  Future<void> updateProfile(ProfileUpdate data) async {
+    final user = await api.updateProfile(await validAccessToken(), data);
+    // Nếu token đang được làm mới thì chờ xong, kẻo mất token vừa nhận.
+    try {
+      await _refreshing;
+    } on ApiException {
+      // _doRefresh đã xử lý.
+    }
+    final tokens = _tokens;
+    if (tokens == null || tokens.user.username != user.username) return;
+    _tokens = tokens.withUser(user);
+    await _save();
+    notifyListeners();
+  }
+
   bool get _needsRefresh =>
       _tokens != null &&
       _tokens!.expiresAt.difference(DateTime.now()) <= _refreshBefore;

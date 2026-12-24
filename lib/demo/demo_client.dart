@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../game/bot_engine.dart';
 import '../game/xiangqi_rules.dart';
+import '../models/app_user.dart';
 import '../models/chess_piece.dart';
 import '../models/game_snapshot.dart';
 import '../services/auth_api.dart';
@@ -16,7 +19,20 @@ import 'demo_server.dart';
 class DemoAuthApi implements AuthApi {
   final DemoServer server;
 
-  DemoAuthApi(this.server);
+  /// Nơi giữ hồ sơ đã sửa, vì [DemoServer] mất dữ liệu khi F5.
+  final SharedPreferences? prefs;
+
+  DemoAuthApi(this.server, [this.prefs]);
+
+  static String _profileKey(String username) => 'demo_profile_$username';
+
+  AuthTokens _withSavedProfile(AuthTokens tokens) {
+    final raw = prefs?.getString(_profileKey(tokens.user.username));
+    if (raw == null) return tokens;
+    return tokens.withUser(
+      AppUser.fromJson(jsonDecode(raw) as Map<String, dynamic>),
+    );
+  }
 
   Future<T> _run<T>(T Function() action) async {
     await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -35,14 +51,24 @@ class DemoAuthApi implements AuthApi {
 
   @override
   Future<AuthTokens> login(String username, String password) =>
-      _run(() => server.login(username, password));
+      _run(() => _withSavedProfile(server.login(username, password)));
 
   @override
   Future<AuthTokens> refresh(String refreshToken) =>
-      _run(() => server.refresh(refreshToken));
+      _run(() => _withSavedProfile(server.refresh(refreshToken)));
 
   @override
   Future<void> logout(String refreshToken) async {}
+
+  @override
+  Future<AppUser> updateProfile(String accessToken, ProfileUpdate data) async {
+    final user = await _run(() => server.updateProfile(accessToken, data));
+    await prefs?.setString(
+      _profileKey(user.username),
+      jsonEncode(user.toJson()),
+    );
+    return user;
+  }
 }
 
 /// Hub nối thẳng vào [DemoServer] trong bộ nhớ.

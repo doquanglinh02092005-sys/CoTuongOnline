@@ -219,6 +219,26 @@ abstract final class XiangqiRules {
     }).toList();
   }
 
+  static const _howToMove = {
+    PieceType.king: 'Tướng chỉ đi thẳng 1 ô trong cung.',
+    PieceType.advisor: 'Sĩ chỉ đi chéo 1 ô trong cung.',
+    PieceType.elephant: 'Tượng đi chéo 2 ô, không qua sông, không bị cản.',
+    PieceType.horse: 'Mã đi hình chữ L và không bị cản chân.',
+    PieceType.rook: 'Xe đi thẳng, không nhảy qua quân khác.',
+    PieceType.cannon: 'Pháo đi thẳng, muốn ăn phải nhảy qua đúng 1 quân.',
+    PieceType.pawn: 'Tốt tiến 1 ô, qua sông mới được đi ngang.',
+  };
+
+  /// Giải thích vì sao quân tại [from] không đi tới [to] được.
+  static String whyIllegal(List<int> board, int from, int to) {
+    if (!pseudoTargets(board, from).contains(to)) {
+      return _howToMove[board[from].abs()]!;
+    }
+    return isInCheck(board, board[from] > 0)
+        ? 'Tướng đang bị chiếu, phải cứu Tướng trước.'
+        : 'Đi như vậy Tướng của bạn sẽ bị chiếu.';
+  }
+
   static List<Move> legalMoves(List<int> board, bool red) => [
     for (var i = 0; i < 90; i++)
       if (board[i] != 0 && (board[i] > 0) == red)
