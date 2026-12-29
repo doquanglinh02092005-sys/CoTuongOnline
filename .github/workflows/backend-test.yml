@@ -15,4 +15,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dart-lang/setup-dart@v1
       - run: dart pub get
+      # Also compiles the server and the MongoDB code, which tests do not import.
+      - run: dart compile kernel bin/server.dart -o /tmp/server.dill
       - run: dart test
