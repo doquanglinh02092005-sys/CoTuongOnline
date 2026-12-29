@@ -30,6 +30,60 @@ class MongoRoomRepository implements RoomRepository {
   }
 
   @override
+  Future<bool> create(RoomModel room) async {
+    try {
+      final result = await _collection.insertOne({
+        '_id': MongoCodec.toMongoId(room.id),
+        'roomCode': room.roomCode,
+        'hostUserId': room.hostUserId,
+        'status': room.status.value,
+        'timeControlSeconds': room.timeControlSeconds,
+        'incrementSeconds': room.incrementSeconds,
+        'name': room.name,
+        'isPrivate': room.isPrivate,
+        'passwordHash': room.passwordHash,
+        'allowTextChat': room.allowTextChat,
+        'allowVideoChat': room.allowVideoChat,
+        'createdAt': room.createdAt.toUtc(),
+        'lastActivityAt': room.lastActivityAt?.toUtc(),
+      });
+      return result.isSuccess;
+    } on MongoDartError {
+      return false;
+    }
+  }
+
+  @override
+  Future<List<RoomModel>> findNotClosed() async {
+    final docs = await _collection.modernFind(
+      filter: {
+        'status': {r'$ne': RoomStatus.closed.value},
+      },
+    ).toList();
+    return docs.map(_fromDoc).toList();
+  }
+
+  @override
+  Future<void> updateHost(String roomId, String hostUserId) async {
+    await _collection.updateOne(
+      {'_id': MongoCodec.toMongoId(roomId)},
+      {
+        r'$set': {'hostUserId': hostUserId},
+      },
+    );
+  }
+
+  @override
+  Future<void> touch(String roomId, DateTime activityAt) async {
+    await _collection.updateOne(
+      {'_id': MongoCodec.toMongoId(roomId)},
+      {
+        r'$set': {'lastActivityAt': activityAt.toUtc()},
+      },
+    );
+  }
+
+  @override
   Future<void> updateStatus(
     String roomId,
     RoomStatus status, {
@@ -72,6 +126,12 @@ class MongoRoomRepository implements RoomRepository {
       createdAt: MongoCodec.toDateTime(doc['createdAt']),
       startedAt: MongoCodec.toNullableDateTime(doc['startedAt']),
       endedAt: MongoCodec.toNullableDateTime(doc['endedAt']),
+      name: doc['name'] as String? ?? '',
+      isPrivate: doc['isPrivate'] as bool? ?? false,
+      passwordHash: doc['passwordHash'] as String?,
+      allowTextChat: doc['allowTextChat'] as bool? ?? true,
+      allowVideoChat: doc['allowVideoChat'] as bool? ?? true,
+      lastActivityAt: MongoCodec.toNullableDateTime(doc['lastActivityAt']),
     );
   }
 }

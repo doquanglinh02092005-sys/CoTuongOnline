@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:co_tuong/app_shell.dart';
 import 'package:co_tuong/demo/demo_client.dart';
 import 'package:co_tuong/demo/demo_server.dart';
@@ -10,27 +8,15 @@ import 'package:co_tuong/screens/home_screen.dart';
 import 'package:co_tuong/screens/login_screen.dart';
 import 'package:co_tuong/screens/room_screen.dart';
 import 'package:co_tuong/services/app_services.dart';
+import 'package:co_tuong/services/auth_api.dart';
+import 'package:co_tuong/services/pending_activation.dart';
 import 'package:co_tuong/widgets/chess_board.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/fake_media.dart';
-
-/// Phông mặc định của flutter_test rộng hơn thật, làm sai kết quả đo tràn.
-Future<void> loadFonts() async {
-  final dir =
-      '${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts';
-  for (final family in ['Roboto', 'Georgia']) {
-    final loader = FontLoader(family);
-    for (final weight in ['Regular', 'Medium', 'Bold']) {
-      final bytes = File('$dir/Roboto-$weight.ttf').readAsBytes();
-      loader.addFont(bytes.then(ByteData.sublistView));
-    }
-    await loader.load();
-  }
-}
+import 'support/fonts.dart';
 
 void main() {
   setUpAll(loadFonts);
@@ -112,20 +98,38 @@ void main() {
   testWidgets('đăng ký: lỗi từng trường, lỗi máy chủ, OTP và gửi lại', (
     t,
   ) async {
+    // Tài khoản đã có sẵn để máy chủ báo trùng tên.
+    server.register(
+      const RegisterData(
+        fullName: 'Kỳ Thủ Cũ',
+        email: 'cu@example.com',
+        username: 'kythu_cu',
+        password: 'Matkhau@1',
+        confirmPassword: 'Matkhau@1',
+        acceptedTerms: true,
+      ),
+    );
+    server.verifyOtp('cu@example.com', DemoServer.demoOtp);
     await open(t, const Size(1366, 1000));
     await tapText(t, 'Tạo tài khoản mới');
     await tapText(t, 'TẠO TÀI KHOẢN');
     for (final text in [
       'Vui lòng nhập họ và tên',
       'Email không hợp lệ',
-      'Tên tài khoản tối thiểu 4 ký tự',
-      'Mật khẩu tối thiểu 6 ký tự',
+      'Tên tài khoản 6–30 ký tự: chữ không dấu, số, dấu _',
+      'Mật khẩu 8–64 ký tự, có chữ hoa, chữ thường, số và ký tự đặc biệt',
       'Vui lòng xác nhận mật khẩu',
     ]) {
       expect(find.text(text), findsOneWidget);
     }
 
-    final values = ['Đỗ Linh', 'moi@example.com', 'linh', 'matkhau', 'matkhau'];
+    final values = [
+      'Đỗ Linh',
+      'moi@example.com',
+      'kythu_cu',
+      'Matkhau@1',
+      'Matkhau@1',
+    ];
     for (var i = 0; i < 5; i++) {
       await t.enterText(find.byType(TextFormField).at(i), values[i]);
     }
@@ -148,6 +152,7 @@ void main() {
     await t.enterText(find.byType(TextField), '123456');
     await settle(t);
     expect(find.byType(LoginScreen), findsOneWidget);
+    expect(PendingActivation.read(prefs), isNull);
     await close(t);
   });
 

@@ -21,7 +21,10 @@ enum MatchEndReason {
   checkmate('checkmate'),
   timeout('timeout'),
   disconnectForfeit('disconnect_forfeit'),
-  resign('resign');
+  resign('resign'),
+  noLegalMoves('no_legal_moves'),
+  agreedDraw('agreed_draw'),
+  repetition('repetition');
 
   final String value;
 
@@ -46,6 +49,7 @@ class MatchHistoryModel {
   final MatchEndReason? endReason;
   final DateTime startedAt;
   final DateTime? endedAt;
+  final int moveCount;
 
   const MatchHistoryModel({
     required this.id,
@@ -57,12 +61,14 @@ class MatchHistoryModel {
     required this.startedAt,
     this.endReason,
     this.endedAt,
+    this.moveCount = 0,
   });
 
   MatchHistoryModel copyWith({
     MatchResult? result,
     MatchEndReason? endReason,
     DateTime? endedAt,
+    int? moveCount,
   }) {
     return MatchHistoryModel(
       id: id,
@@ -74,6 +80,7 @@ class MatchHistoryModel {
       endReason: endReason ?? this.endReason,
       startedAt: startedAt,
       endedAt: endedAt ?? this.endedAt,
+      moveCount: moveCount ?? this.moveCount,
     );
   }
 
@@ -88,6 +95,7 @@ class MatchHistoryModel {
       'endReason': endReason?.value,
       'startedAt': startedAt.toUtc().toIso8601String(),
       'endedAt': endedAt?.toUtc().toIso8601String(),
+      'moveCount': moveCount,
     };
   }
 }

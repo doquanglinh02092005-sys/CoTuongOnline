@@ -169,6 +169,20 @@ class XiangqiBoard {
     return null;
   }
 
+  /// Identifies this position together with the side to move.
+  String positionKey(ChessSide turn) {
+    final buffer = StringBuffer(turn.value);
+    for (var row = 0; row < totalRows; row++) {
+      for (var col = 0; col < totalCols; col++) {
+        final piece = _grid[row][col];
+        buffer.write(
+          piece == null ? '.' : '${piece.side.name[0]}${piece.type.index}',
+        );
+      }
+    }
+    return buffer.toString();
+  }
+
   XiangqiBoard clone() {
     final copy = List<List<BoardPiece?>>.generate(
       totalRows,

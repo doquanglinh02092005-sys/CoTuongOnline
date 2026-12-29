@@ -38,6 +38,13 @@ Standalone Dart Back-End implementing the 20 assigned tasks (`MC 9`, `MC 12`, `M
 | `CLOCK_SYNC_INTERVAL_MS` | `1000` | Interval for `game:clock_sync` ticks (`MC 77`) |
 | `RECONNECT_GRACE_SECONDS` | `60` | Disconnect grace timer before forfeit (`MC 79`) |
 | `ROOM_CACHE_IDLE_TTL_SECONDS` | `1800` | Idle eviction TTL for non-playing rooms (`MC 16`) |
+| `SMTP_HOST` | empty | SMTP server for OTP emails (`MC 50`); empty prints codes to the console |
+| `SMTP_PORT` | `587` | SMTP port |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | empty | SMTP account; keep only in `.env` |
+| `SMTP_FROM` | `SMTP_USERNAME` | Sender address |
+| `SMTP_SSL` | `false` | `true` for implicit TLS (usually port 465) |
+| `AVATAR_DIR` | `data/avatars` | Where uploaded avatars are stored (`MC 66`) |
+| `BANNED_WORDS_FILE` | `config/banned_words.txt` | One banned word per line, reloaded on change (`MC 130`) |
 
 ### Commands
 ```powershell
@@ -309,3 +316,87 @@ Verifies receiver, marks invitation `rejected`, and pushes `invitation:rejected`
 
 - `UnactivatedAccountCleanupJob` runs via `cron` (`CLEANUP_CRON`, default `*/15 * * * *`).
 - Calls `UnactivatedAccountCleanupService.purgeExpiredUnactivatedAccounts()` to permanently delete `users` where `status == "deactive"` and `createdAt <= now - 24h`, cascading deletion to linked `profiles` and `otps`.
+
+---
+
+## 8. Accounts, Rooms, Chat, Calls and Computer Games
+
+Errors keep the format `{ "error": { "code", "message", "details"? } }`.
+Form errors list every wrong field in `details.fields` (field name → Vietnamese message).
+
+### 8.1 Accounts (`MC 7`, `MC 8`, `MC 49`–`MC 52`)
+
+| Method | Path | Body | Success |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | `username`, `email`, `password`, `confirmPassword`, `fullName`, `acceptedTerms`, optional `phone`, `birthDate` (`yyyy-MM-dd`), `gender` (`male`/`female`/`other`), `avatar` (base64) | `201 { success, email, expiresAt }` |
+| `POST` | `/api/auth/activate` | `email`, `code` | `200 { success }` |
+| `POST` | `/api/auth/resend-otp` | `email` | `200 { success, expiresAt, maxAttempts }` |
+
+- Username: 6–30 letters, digits or `_`; unique ignoring case. Password: 8–64 with upper, lower, digit and symbol.
+- `409 ACCOUNT_EXISTS` when only duplicates are wrong, otherwise `400 VALIDATION_ERROR`.
+- A new code is allowed once per 60 s (`429 OTP_RESEND_TOO_SOON`, `details.retryAfterSeconds`).
+- `502 EMAIL_SEND_FAILED` with `details.accountCreated` means the account exists; ask for a new code.
+
+### 8.2 Profile and avatar (`MC 65`, `MC 66`), bearer token required
+
+| Method | Path | Body |
+|---|---|---|
+| `GET` | `/api/users/me` | |
+| `PUT` | `/api/users/me` | any of `fullName`, `phone`, `birthDate`, `gender`, `avatar` |
+| `PUT` | `/api/users/me/avatar` | `avatar`: base64 JPG, PNG or WebP, at most 2 MB |
+| `DELETE` | `/api/users/me/avatar` | |
+| `GET` | `/avatars/<file>` | public |
+
+### 8.3 Rooms (`MC 34`–`MC 36`)
+
+| Method | Path | Body / query |
+|---|---|---|
+| `POST` | `/api/rooms` | `name` (5–50), `type` (`public`/`private`), `password` (4–16 if private), `color`, `timeMinutes` (5, 10, 15, 30; `0` or `null` = unlimited), `allowTextChat`, `allowVideoChat` |
+| `GET` | `/api/rooms` | `search`, `status`, `timeMinutes` |
+| `POST` | `/api/rooms/join` | `code`, `password` |
+| `GET` | `/api/rooms/<id>` | |
+| `POST` | `/api/rooms/<id>/leave` | leaving a running match resigns it |
+
+A user is in one open room at a time (`409 ALREADY_IN_ROOM`). A room with one idle member closes after 30 minutes.
+
+### 8.4 Match actions (`MC 72`, `MC 80`–`MC 84`)
+
+| Hub event (client → server) | REST equivalent |
+|---|---|
+| `game:resign` | `POST /api/rooms/<id>/resign` |
+| `game:draw_offer`, `game:draw_respond {accept}` | `POST .../draw-offer`, `.../draw-offer/respond` |
+| `game:save_request`, `game:save_respond {accept}` | `POST .../save`, `.../save/respond` |
+| `game:load_request {savedGameId}`, `game:load_respond {accept}` | `POST .../load`, `.../load/respond` |
+
+Every hub event carries `roomId`. The server pushes `game:draw_offered`, `game:draw_declined`,
+`game:save_requested`, `game:save_declined`, `game:paused`, `game:load_requested`,
+`game:load_declined`, `game:loaded` and `game:ended`.
+`endReason` is one of `checkmate`, `no_legal_moves`, `repetition`, `agreed_draw`, `resign`,
+`timeout`, `disconnect_forfeit`.
+
+Saved and finished games: `GET /api/saved-games?status=paused|finished`,
+`GET /api/saved-games/<id>`, `DELETE /api/saved-games/<id>` (removes it from your list only).
+
+### 8.5 Chat (`MC 103`, `MC 128`–`MC 131`)
+
+- Client: `chat:send {roomId, content}`, `chat:recall {messageId}`, `chat:history {roomId, before?}`.
+- Server: `chat:message`, `chat:history {roomId, before, hasMore, messages}`, `chat:recalled`.
+- REST: `GET /api/rooms/<id>/messages?before=<seq>`, `DELETE /api/rooms/<id>/messages/<messageId>`.
+- 500 characters at most, 5 messages per 5 seconds, recall within 5 minutes.
+
+### 8.6 Voice and video calls (`MC 115`, `MC 135`)
+
+- Client: `call:invite {video}`, `call:accept`, `call:reject`, `call:cancel`, `call:end`, `call:signal {signal}` (all with `roomId`).
+- Server: `call:incoming`, `call:ringing`, `call:accepted`, `call:rejected`, `call:cancelled`, `call:ended {reason}`, `call:no_answer`, `call:signal`.
+- Test page: `GET /poc/webrtc.html`. Media needs HTTPS (or `localhost`); only a public STUN server is configured.
+
+### 8.7 Games against the computer (`MC 108`, `MC 132`–`MC 134`)
+
+| Method | Path | Body |
+|---|---|---|
+| `POST` | `/api/bot-games` | `level` (`easy`/`medium`/`hard`), `color`, `timeMinutes`, `discardExisting` |
+| `GET` | `/api/bot-games/current`, `/api/bot-games/<id>`, `/api/bot-games/stats` | |
+| `POST` | `/api/bot-games/<id>/moves` | `fromRow`, `fromCol`, `toRow`, `toCol` |
+| `POST` | `/api/bot-games/<id>/pause`, `resume`, `resign`, `undo`, `hint` | |
+
+Undo and hint: unlimited on easy, 3 each on medium, none on hard. Games where they were used are flagged `assisted`.

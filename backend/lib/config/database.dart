@@ -10,6 +10,9 @@ class CollectionNames {
   static const String roomInvitations = 'room_invitations';
   static const String matchHistories = 'match_histories';
   static const String moveHistories = 'move_histories';
+  static const String savedGames = 'saved_games';
+  static const String chatMessages = 'chat_messages';
+  static const String botGames = 'bot_games';
 
   const CollectionNames._();
 }

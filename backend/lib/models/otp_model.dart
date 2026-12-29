@@ -1,5 +1,6 @@
 enum OtpPurpose {
-  resetPassword('reset_password');
+  resetPassword('reset_password'),
+  activation('activation');
 
   final String value;
 
@@ -8,6 +9,7 @@ enum OtpPurpose {
   static OtpPurpose fromValue(String value) {
     return switch (value) {
       'reset_password' => OtpPurpose.resetPassword,
+      'activation' => OtpPurpose.activation,
       _ => throw ArgumentError.value(value, 'value', 'Invalid OtpPurpose'),
     };
   }

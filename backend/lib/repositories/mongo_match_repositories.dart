@@ -66,14 +66,20 @@ class MongoMatchHistoryRepository implements MatchHistoryRepository {
     required MatchResult result,
     required MatchEndReason endReason,
     required DateTime endedAt,
+    int moveCount = 0,
   }) async {
+    // Only the first ending of a match counts (MC-81).
     await _collection.updateOne(
-      {'_id': MongoCodec.toMongoId(matchId)},
+      {
+        '_id': MongoCodec.toMongoId(matchId),
+        'result': MatchResult.ongoing.value,
+      },
       {
         r'$set': {
           'result': result.value,
           'endReason': endReason.value,
           'endedAt': endedAt.toUtc(),
+          'moveCount': moveCount,
         },
       },
     );
@@ -91,6 +97,7 @@ class MongoMatchHistoryRepository implements MatchHistoryRepository {
           ? null
           : MatchEndReason.fromValue(doc['endReason'] as String),
       startedAt: MongoCodec.toDateTime(doc['startedAt']),
+      moveCount: (doc['moveCount'] as num?)?.toInt() ?? 0,
       endedAt: MongoCodec.toNullableDateTime(doc['endedAt']),
     );
   }

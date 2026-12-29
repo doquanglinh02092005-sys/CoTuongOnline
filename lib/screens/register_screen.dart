@@ -14,6 +14,24 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
+  // Cùng quy tắc với máy chủ (RegistrationService).
+  static final usernameRule = RegExp(r'^[A-Za-z0-9_]{6,30}$');
+  static final passwordRules = [
+    RegExp(r'\p{Lu}', unicode: true),
+    RegExp(r'\p{Ll}', unicode: true),
+    RegExp(r'[0-9]'),
+    RegExp(r'[^\p{L}\p{N}\s]', unicode: true),
+  ];
+
+  /// Các trường có ô nhập để gắn lỗi máy chủ.
+  static const inputFields = {
+    'fullName',
+    'email',
+    'username',
+    'password',
+    'confirmPassword',
+  };
+
   final formKey = GlobalKey<FormState>();
 
   final fullName = TextEditingController();
@@ -42,6 +60,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  // Lỗi nào thuộc ô nhập thì hiện ngay dưới ô, còn lại hiện ở thanh thông báo.
+  void showServerErrors(ApiException error) {
+    setState(() => serverErrors = Map.of(error.fields));
+    final others = [
+      for (final e in error.fields.entries)
+        if (!inputFields.contains(e.key)) e.value,
+    ];
+    if (error.fields.isEmpty) {
+      showError(error.message);
+    } else if (others.isNotEmpty) {
+      showError(others.join('\n'));
+    }
+  }
+
   // Gửi đăng ký rồi chuyển sang bước nhập OTP
   Future<void> register() async {
     if (loading) return;
@@ -59,21 +91,30 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
 
     setState(() => loading = true);
+    final address = email.text.trim();
+    String? sendError;
     try {
       await AppServices.instance.auth.api.register(
         RegisterData(
           fullName: fullName.text.trim(),
-          email: email.text.trim(),
+          email: address,
           username: username.text.trim(),
           password: password.text,
+          confirmPassword: confirmPassword.text,
+          acceptedTerms: agreed,
           avatar: avatar,
         ),
       );
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => serverErrors = Map.of(e.fields));
-      if (e.fields.isEmpty) showError(e.message);
-      return;
+      if (e.code == 'EMAIL_SEND_FAILED' &&
+          e.details['accountCreated'] == true) {
+        // Tài khoản đã tạo, chỉ chưa gửi được thư: sang màn OTP để gửi lại.
+        sendError = e.message;
+      } else {
+        showServerErrors(e);
+        return;
+      }
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -81,7 +122,13 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (!mounted) return;
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (_) => OtpScreen(email: email.text.trim())),
+      MaterialPageRoute(
+        builder: (_) => OtpScreen(
+          email: address,
+          initialError: sendError,
+          canResendNow: sendError != null,
+        ),
+      ),
     );
   }
 
@@ -181,6 +228,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
           decoration: InputDecoration(
             hintText: hint,
+            errorMaxLines: 3,
             prefixIcon: Icon(icon, size: 21),
             suffixIcon: suffix,
 
@@ -270,6 +318,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
               hint: 'Nhập họ và tên',
               controller: fullName,
               icon: Icons.badge_outlined,
+              onChanged: (_) => clearServerError('fullName'),
+              serverError: serverErrors['fullName'],
 
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
@@ -316,12 +366,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
               serverError: serverErrors['username'],
 
               validator: (value) {
-                if ((value ?? '').trim().length < 4) {
-                  return 'Tên tài khoản tối thiểu 4 ký tự';
-                }
-
-                if (RegExp(r'\s').hasMatch(value!)) {
-                  return 'Tên tài khoản không chứa khoảng trắng';
+                if (!usernameRule.hasMatch((value ?? '').trim())) {
+                  return 'Tên tài khoản 6–30 ký tự: chữ không dấu, số, dấu _';
                 }
 
                 return null;
@@ -333,10 +379,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
             // Mật khẩu
             buildField(
               label: 'Mật khẩu',
-              hint: 'Tối thiểu 6 ký tự',
+              hint: '8–64 ký tự',
               controller: password,
               icon: Icons.lock_outline,
               obscure: hidePassword,
+              onChanged: (_) {
+                clearServerError('password');
+                clearServerError('confirmPassword');
+              },
+              serverError: serverErrors['password'],
 
               suffix: IconButton(
                 tooltip: hidePassword ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',
@@ -355,8 +406,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
               ),
 
               validator: (value) {
-                if ((value ?? '').length < 6) {
-                  return 'Mật khẩu tối thiểu 6 ký tự';
+                final text = value ?? '';
+                if (text.length < 8 ||
+                    text.length > 64 ||
+                    !passwordRules.every((rule) => rule.hasMatch(text))) {
+                  return 'Mật khẩu 8–64 ký tự, có chữ hoa, chữ thường, '
+                      'số và ký tự đặc biệt';
                 }
 
                 return null;
@@ -374,6 +429,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
               obscure: hideConfirm,
               action: TextInputAction.done,
               onSubmitted: (_) => register(),
+              onChanged: (_) => clearServerError('confirmPassword'),
+              serverError: serverErrors['confirmPassword'],
 
               suffix: IconButton(
                 tooltip: hideConfirm ? 'Hiện mật khẩu' : 'Ẩn mật khẩu',

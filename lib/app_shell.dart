@@ -7,8 +7,10 @@ import 'models/room.dart';
 import 'screens/chess_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/otp_screen.dart';
 import 'screens/room_screen.dart';
 import 'services/app_services.dart';
+import 'services/pending_activation.dart';
 import 'services/realtime_hub.dart';
 import 'theme/app_theme.dart';
 import 'widgets/call_overlay.dart';
@@ -76,7 +78,10 @@ class _AppShellState extends State<AppShell> {
 
   /// Sau khi mở app hoặc F5: nối lại Hub và mở lại ván đang dở.
   void resume() {
-    if (!services.auth.isLoggedIn) return;
+    if (!services.auth.isLoggedIn) {
+      resumeActivation();
+      return;
+    }
     final local = LocalGameController.restore(services.prefs);
     if (local != null) {
       push(
@@ -89,6 +94,17 @@ class _AppShellState extends State<AppShell> {
       );
     }
     unawaited(services.room.start());
+  }
+
+  /// F5 khi đang nhập mã OTP thì mở lại đúng màn đó.
+  void resumeActivation() {
+    final email = PendingActivation.read(services.prefs);
+    if (email == null) return;
+    navigatorKey.currentState?.push(
+      MaterialPageRoute<void>(
+        builder: (_) => OtpScreen(email: email, canResendNow: true),
+      ),
+    );
   }
 
   void onAuth() {

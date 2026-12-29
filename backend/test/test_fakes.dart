@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:co_tuong_backend/models/bot_game_model.dart';
+import 'package:co_tuong_backend/models/chat_message_model.dart';
 import 'package:co_tuong_backend/models/match_history_model.dart';
 import 'package:co_tuong_backend/models/move_history_model.dart';
 import 'package:co_tuong_backend/models/otp_model.dart';
@@ -9,6 +11,7 @@ import 'package:co_tuong_backend/models/refresh_token_model.dart';
 import 'package:co_tuong_backend/models/room_invitation_model.dart';
 import 'package:co_tuong_backend/models/room_member_model.dart';
 import 'package:co_tuong_backend/models/room_model.dart';
+import 'package:co_tuong_backend/models/saved_game_model.dart';
 import 'package:co_tuong_backend/models/user_model.dart';
 import 'package:co_tuong_backend/repositories/interfaces.dart';
 import 'package:co_tuong_backend/services/otp_delivery_service.dart';
@@ -96,6 +99,43 @@ class InMemoryUserRepository implements UserRepository {
   }
 
   @override
+  Future<UserModel?> findByUsernameIgnoreCase(String username) async {
+    final lower = username.trim().toLowerCase();
+    for (final user in store.values) {
+      if (user.username.toLowerCase() == lower) {
+        return user;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<bool> create(UserModel user) async {
+    final taken = store.values.any(
+      (other) =>
+          other.username.toLowerCase() == user.username.toLowerCase() ||
+          other.email.toLowerCase() == user.email.toLowerCase(),
+    );
+    if (taken) {
+      return false;
+    }
+    store[user.id] = user;
+    return true;
+  }
+
+  @override
+  Future<void> activate(String userId, DateTime activatedAt) async {
+    final user = store[userId];
+    if (user != null) {
+      store[userId] = user.copyWith(
+        status: UserStatus.active,
+        activatedAt: activatedAt,
+        updatedAt: activatedAt,
+      );
+    }
+  }
+
+  @override
   Future<void> updatePasswordHash(
     String userId,
     String passwordHash,
@@ -144,6 +184,11 @@ class InMemoryProfileRepository implements ProfileRepository {
   @override
   Future<ProfileModel?> findByUserId(String userId) async =>
       storeByUserId[userId];
+
+  @override
+  Future<void> upsert(ProfileModel profile) async {
+    storeByUserId[profile.userId] = profile;
+  }
 
   @override
   Future<int> deleteByUserIds(List<String> userIds) async {
@@ -299,6 +344,36 @@ class InMemoryRoomRepository implements RoomRepository {
       }
     }
     return null;
+  }
+
+  @override
+  Future<bool> create(RoomModel room) async {
+    if (await findByRoomCode(room.roomCode) != null) {
+      return false;
+    }
+    store[room.id] = room;
+    return true;
+  }
+
+  @override
+  Future<List<RoomModel>> findNotClosed() async => store.values
+      .where((room) => room.status != RoomStatus.closed)
+      .toList();
+
+  @override
+  Future<void> updateHost(String roomId, String hostUserId) async {
+    final room = store[roomId];
+    if (room != null) {
+      store[roomId] = room.copyWith(hostUserId: hostUserId);
+    }
+  }
+
+  @override
+  Future<void> touch(String roomId, DateTime activityAt) async {
+    final room = store[roomId];
+    if (room != null) {
+      store[roomId] = room.copyWith(lastActivityAt: activityAt);
+    }
   }
 
   @override
@@ -490,13 +565,15 @@ class InMemoryMatchHistoryRepository implements MatchHistoryRepository {
     required MatchResult result,
     required MatchEndReason endReason,
     required DateTime endedAt,
+    int moveCount = 0,
   }) async {
     final existing = store[matchId];
-    if (existing != null) {
+    if (existing != null && existing.result == MatchResult.ongoing) {
       store[matchId] = existing.copyWith(
         result: result,
         endReason: endReason,
         endedAt: endedAt,
+        moveCount: moveCount,
       );
     }
   }
@@ -516,6 +593,99 @@ class InMemoryMoveHistoryRepository implements MoveHistoryRepository {
     final moves = store.where((move) => move.matchId == matchId).toList();
     moves.sort((a, b) => a.moveNumber.compareTo(b.moveNumber));
     return moves;
+  }
+}
+
+class InMemorySavedGameRepository implements SavedGameRepository {
+  final Map<String, SavedGameModel> store = {};
+
+  @override
+  Future<SavedGameModel?> findByMatchId(String matchId) async => store[matchId];
+
+  @override
+  Future<List<SavedGameModel>> findByPlayer(String userId) async =>
+      store.values.where((game) => game.hasPlayer(userId)).toList();
+
+  @override
+  Future<void> upsert(SavedGameModel game) async {
+    store[game.matchId] = game;
+  }
+
+  @override
+  Future<void> delete(String matchId) async {
+    store.remove(matchId);
+  }
+}
+
+class InMemoryChatRepository implements ChatRepository {
+  final List<ChatMessageModel> store = [];
+
+  @override
+  Future<void> insert(ChatMessageModel message) async {
+    store.add(message);
+  }
+
+  @override
+  Future<ChatMessageModel?> findById(String id) async {
+    for (final message in store) {
+      if (message.id == id) {
+        return message;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<void> markRecalled(String id) async {
+    for (var i = 0; i < store.length; i++) {
+      if (store[i].id == id) {
+        store[i] = store[i].recall();
+      }
+    }
+  }
+
+  @override
+  Future<List<ChatMessageModel>> findRecent(
+    String roomId, {
+    required int limit,
+    int? beforeSeq,
+  }) async {
+    final matches = store
+        .where(
+          (message) =>
+              message.roomId == roomId &&
+              (beforeSeq == null || message.seq < beforeSeq),
+        )
+        .toList()
+      ..sort((a, b) => a.seq.compareTo(b.seq));
+    final skip = matches.length > limit ? matches.length - limit : 0;
+    return matches.sublist(skip);
+  }
+}
+
+class InMemoryBotGameRepository implements BotGameRepository {
+  final Map<String, BotGameModel> store = {};
+
+  @override
+  Future<BotGameModel?> findById(String id) async => store[id];
+
+  @override
+  Future<List<BotGameModel>> findByUser(String userId) async =>
+      store.values.where((game) => game.userId == userId).toList();
+
+  @override
+  Future<List<BotGameModel>> findActive() async => store.values
+      .where((game) => game.status == BotGameStatus.active)
+      .toList();
+
+  @override
+  Future<void> upsert(BotGameModel game) async {
+    store[game.id] = game;
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    store.remove(id);
   }
 }
 

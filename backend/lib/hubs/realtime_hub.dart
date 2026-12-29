@@ -22,10 +22,17 @@ import '../services/invitation_service.dart';
 import '../services/jwt_service.dart';
 import '../services/match_history_service.dart';
 import '../services/room_service.dart';
+import '../services/realtime_notifier.dart';
 import '../middlewares/auth_middleware.dart';
 import 'hub_connection.dart';
 
-class RealtimeHub implements InvitationRealtimeNotifier {
+/// Handles one client event registered by a feature service.
+typedef HubEventHandler = Future<void> Function(
+  String userId,
+  Map<String, dynamic> data,
+);
+
+class RealtimeHub implements InvitationRealtimeNotifier, RealtimeNotifier {
   final JwtService jwtService;
   final RoomService roomService;
   final RoomBoardCache roomBoardCache;
@@ -39,6 +46,25 @@ class RealtimeHub implements InvitationRealtimeNotifier {
 
   final Map<String, Set<HubConnection>> _userConnections = {};
   final Map<String, Set<HubConnection>> _roomConnections = {};
+  final Map<String, HubEventHandler> _eventHandlers = {};
+
+  /// Called after a match was finished or paused.
+  final List<Future<void> Function(RoomGameState state)> matchStoppedListeners =
+      [];
+
+  /// Called after an accepted move.
+  final List<void Function(String roomId, ChessSide mover)> moveListeners = [];
+
+  /// Called when a user joins or reconnects to a room over the socket.
+  final List<Future<void> Function(String userId, String roomId)>
+      roomJoinedListeners = [];
+
+  /// Called when a member leaves a room or the room is closed.
+  final List<void Function(String roomId)> memberLeftListeners = [];
+  final List<void Function(String userId)> userConnectedListeners = [];
+
+  /// Called when the last connection of a user is gone.
+  final List<void Function(String userId)> userDisconnectedListeners = [];
 
   RealtimeHub({
     required this.jwtService,
@@ -96,6 +122,9 @@ class RealtimeHub implements InvitationRealtimeNotifier {
       'username': authUser.username,
     });
 
+    for (final listener in userConnectedListeners) {
+      listener(authUser.userId);
+    }
     unawaited(_autoRestoreDisconnectedMatches(connection));
 
     channel.stream.listen(
@@ -160,6 +189,162 @@ class RealtimeHub implements InvitationRealtimeNotifier {
     }
     for (final connection in List<HubConnection>.of(connections)) {
       connection.sendEvent(event, data);
+    }
+  }
+
+  void registerEvent(String event, HubEventHandler handler) {
+    _eventHandlers[event] = handler;
+  }
+
+  @override
+  void notifyUsers(
+    Iterable<String> userIds,
+    String event,
+    Map<String, dynamic> data,
+  ) {
+    for (final userId in userIds.toSet()) {
+      sendToUser(userId, event, data);
+    }
+  }
+
+  /// Makes every connection of these users receive the room broadcasts.
+  void subscribeUsers(String roomId, Iterable<String> userIds) {
+    for (final userId in userIds) {
+      final connections = _userConnections[userId];
+      if (connections == null) {
+        continue;
+      }
+      for (final connection in connections) {
+        _subscribeConnectionToRoom(connection, roomId);
+      }
+    }
+  }
+
+  bool isUserConnected(String userId) => _userConnections.containsKey(userId);
+
+  /// Sends the current members and state of a room to its subscribers.
+  void publishRoom(RoomSnapshot snapshot) {
+    _broadcastRoomUpdates(snapshot.room.id, snapshot);
+  }
+
+  /// Ends the running match once; later calls for the same match do nothing.
+  Future<bool> endMatch(
+    String roomId, {
+    required ChessSide? winnerSide,
+    required MatchEndReason endReason,
+    int? overrideRedRemainingMs,
+    int? overrideBlackRemainingMs,
+    Map<String, dynamic> extra = const {},
+  }) async {
+    clockManager.stopRoomClock(roomId);
+    clockManager.cancelAllGraceTimersForRoom(roomId);
+
+    final finalized = await roomService.finishMatch(
+      roomId: roomId,
+      winnerSide: winnerSide,
+      endReason: endReason,
+      overrideRedRemainingMs: overrideRedRemainingMs,
+      overrideBlackRemainingMs: overrideBlackRemainingMs,
+    );
+    if (finalized == null) {
+      return false;
+    }
+
+    // Players get the result even if they are not subscribed to the room.
+    final targets = <HubConnection>{...?_roomConnections[roomId]};
+    for (final player in finalized.players.values) {
+      targets.addAll(
+        _userConnections[player.userId] ?? const <HubConnection>{},
+      );
+    }
+    final payload = <String, dynamic>{
+      'roomId': roomId,
+      'matchId': finalized.matchId,
+      'winnerSide': winnerSide?.value,
+      ...extra,
+      'endReason': endReason.value,
+      'endedAt': finalized.updatedAt.toIso8601String(),
+      'clocks': {
+        'redRemainingMs': finalized.redRemainingMs,
+        'blackRemainingMs': finalized.blackRemainingMs,
+      },
+    };
+    for (final connection in targets) {
+      connection.sendEvent('game:ended', payload);
+    }
+
+    await notifyMatchStopped(finalized);
+    return true;
+  }
+
+  Future<void> notifyMatchStopped(RoomGameState state) async {
+    for (final listener in matchStoppedListeners) {
+      await listener(state);
+    }
+  }
+
+  /// MC-36. Leaving during a running match counts as resigning.
+  Future<RoomSnapshot> leaveRoom({
+    required String roomId,
+    required String userId,
+  }) async {
+    final cached = roomBoardCache.get(roomId);
+    final side = cached?.sideForUser(userId);
+    if (cached != null &&
+        cached.status == RoomStatus.playing.value &&
+        side != null) {
+      await endMatch(
+        roomId,
+        winnerSide: side.opposite,
+        endReason: MatchEndReason.resign,
+      );
+    }
+
+    final before = await roomService.getRoomSnapshot(roomId);
+    final wasMember = before.members.any((m) => m.userId == userId);
+    final snapshot = await roomService.leaveRoom(
+      roomId: roomId,
+      userId: userId,
+    );
+
+    final connections = _userConnections[userId];
+    if (connections != null) {
+      for (final connection in connections) {
+        _unsubscribeConnectionFromRoom(connection, roomId);
+      }
+    }
+    _broadcastRoomUpdates(roomId, snapshot);
+
+    if (wasMember) {
+      notifyUsers(
+        before.members.map((m) => m.userId),
+        snapshot.room.status == RoomStatus.closed
+            ? 'room:closed'
+            : 'room:member_left',
+        {
+          'roomId': roomId,
+          'userId': userId,
+          'hostUserId': snapshot.room.hostUserId,
+          'status': snapshot.room.status.value,
+        },
+      );
+      for (final listener in memberLeftListeners) {
+        listener(roomId);
+      }
+    }
+    return snapshot;
+  }
+
+  /// MC-36. Run periodically.
+  Future<void> closeIdleRooms() async {
+    for (final closed in await roomService.closeIdleRooms()) {
+      sendToUser(closed.userId, 'room:closed', {
+        'roomId': closed.roomId,
+        'reason': 'idle',
+      });
+      for (final listener in memberLeftListeners) {
+        listener(closed.roomId);
+      }
     }
   }
 
@@ -235,10 +420,15 @@ class RealtimeHub implements InvitationRealtimeNotifier {
         case 'game:make_move':
           await _onMakeMove(connection, data);
         default:
-          connection.sendEvent('hub:error', {
-            'code': 'UNKNOWN_EVENT',
-            'message': 'Unsupported event "$event".',
-          });
+          final handler = _eventHandlers[event];
+          if (handler == null) {
+            connection.sendEvent('hub:error', {
+              'code': 'UNKNOWN_EVENT',
+              'message': 'Unsupported event "$event".',
+            });
+          } else {
+            await handler(connection.user.userId, data);
+          }
       }
     } on ApiException catch (error) {
       connection.sendEvent('hub:error', {
@@ -277,14 +467,19 @@ class RealtimeHub implements InvitationRealtimeNotifier {
       return;
     }
 
+    final password = data['password'];
     final snapshot = await roomService.joinRoom(
       roomId: roomId,
       userId: connection.user.userId,
       preferredRole: preferredRole,
+      password: password is String ? password : null,
     );
 
     _subscribeConnectionToRoom(connection, roomId);
     _broadcastRoomUpdates(roomId, snapshot);
+    for (final listener in roomJoinedListeners) {
+      await listener(connection.user.userId, roomId);
+    }
   }
 
   Future<void> _onRoomLeave(
@@ -292,24 +487,7 @@ class RealtimeHub implements InvitationRealtimeNotifier {
     Map<String, dynamic> data,
   ) async {
     final roomId = _requireString(data, 'roomId');
-    _unsubscribeConnectionFromRoom(connection, roomId);
-
-    final cached = roomBoardCache.get(roomId);
-    final playerSide = cached?.sideForUser(connection.user.userId);
-    if (cached != null &&
-        cached.status == RoomStatus.playing.value &&
-        playerSide != null) {
-      if (!_userHasActiveConnectionInRoom(connection.user.userId, roomId)) {
-        await _markPlayerDisconnected(roomId, connection.user.userId, playerSide);
-      }
-      return;
-    }
-
-    final snapshot = await roomService.leaveRoom(
-      roomId: roomId,
-      userId: connection.user.userId,
-    );
-    _broadcastRoomUpdates(roomId, snapshot);
+    await leaveRoom(roomId: roomId, userId: connection.user.userId);
   }
 
   Future<void> _onRoomReady(
@@ -348,6 +526,9 @@ class RealtimeHub implements InvitationRealtimeNotifier {
   ) async {
     final roomId = _requireString(data, 'roomId');
     await _restorePlayerConnection(connection, roomId);
+    for (final listener in roomJoinedListeners) {
+      await listener(connection.user.userId, roomId);
+    }
   }
 
   Future<void> _onMakeMove(
@@ -451,20 +632,31 @@ class RealtimeHub implements InvitationRealtimeNotifier {
         moveValidator,
       );
 
+      // MC-72: a side without moves loses, with or without check.
+      // The same position with the same side to move three times is a draw.
+      final positionKey = nextBoard.positionKey(nextTurn);
+      final isRepetition = !checkEval.isCheckmate &&
+          current.positions.where((key) => key == positionKey).length >= 2;
+      final isOver = checkEval.isCheckmate || isRepetition;
+      final endReason = isRepetition
+          ? MatchEndReason.repetition
+          : checkEval.isCheck
+              ? MatchEndReason.checkmate
+              : MatchEndReason.noLegalMoves;
+
       final updatedState = current.copyWith(
         board: nextBoard,
         activeTurn: nextTurn,
         moveCount: nextMoveNumber,
         redRemainingMs: clockCalc.redRemainingMs,
         blackRemainingMs: clockCalc.blackRemainingMs,
-        lastTurnStartedAt: checkEval.isCheckmate ? null : now,
-        clearLastTurnStartedAt: checkEval.isCheckmate,
-        status: checkEval.isCheckmate
-            ? RoomStatus.finished.value
-            : RoomStatus.playing.value,
+        lastTurnStartedAt: isOver ? null : now,
+        clearLastTurnStartedAt: isOver,
+        status:
+            isOver ? RoomStatus.finished.value : RoomStatus.playing.value,
         winnerSide: checkEval.winnerSide?.value,
-        endReason:
-            checkEval.isCheckmate ? MatchEndReason.checkmate.value : null,
+        endReason: isOver ? endReason.value : null,
+        positions: [...current.positions, positionKey],
         updatedAt: now,
       );
       roomBoardCache.set(roomId, updatedState);
@@ -487,7 +679,7 @@ class RealtimeHub implements InvitationRealtimeNotifier {
         );
       }
 
-      if (checkEval.isCheckmate) {
+      if (isOver) {
         clockManager.stopRoomClock(roomId);
         clockManager.cancelAllGraceTimersForRoom(roomId);
         await roomService.roomRepository.updateStatus(
@@ -495,20 +687,21 @@ class RealtimeHub implements InvitationRealtimeNotifier {
           RoomStatus.finished,
           endedAt: now,
           winnerSide: checkEval.winnerSide?.value,
-          endReason: MatchEndReason.checkmate.value,
+          endReason: endReason.value,
         );
         if (current.matchId != null) {
           await matchHistoryService.finalizeMatch(
             matchId: current.matchId!,
             winnerSide: checkEval.winnerSide,
-            endReason: MatchEndReason.checkmate,
+            endReason: endReason,
+            moveCount: nextMoveNumber,
           );
         }
         gameEndedPayload = {
           'roomId': roomId,
           'matchId': current.matchId,
           'winnerSide': checkEval.winnerSide?.value,
-          'endReason': MatchEndReason.checkmate.value,
+          'endReason': endReason.value,
           'endedAt': now.toIso8601String(),
           'clocks': {
             'redRemainingMs': clockCalc.redRemainingMs,
@@ -556,10 +749,20 @@ class RealtimeHub implements InvitationRealtimeNotifier {
 
     if (moveBroadcastPayload != null) {
       broadcastToRoom(roomId, 'game:move_broadcast', moveBroadcastPayload!);
+      final state = roomBoardCache.get(roomId);
+      if (state != null) {
+        for (final listener in moveListeners) {
+          listener(roomId, state.activeTurn.opposite);
+        }
+      }
     }
 
     if (gameEndedPayload != null) {
       broadcastToRoom(roomId, 'game:ended', gameEndedPayload!);
+      final state = roomBoardCache.get(roomId);
+      if (state != null) {
+        await notifyMatchStopped(state);
+      }
     }
   }
 
@@ -679,6 +882,9 @@ class RealtimeHub implements InvitationRealtimeNotifier {
     userSet?.remove(connection);
     if (userSet != null && userSet.isEmpty) {
       _userConnections.remove(userId);
+      for (final listener in userDisconnectedListeners) {
+        listener(userId);
+      }
     }
 
     final affectedRooms = List<String>.of(connection.subscribedRoomIds);
@@ -769,33 +975,14 @@ class RealtimeHub implements InvitationRealtimeNotifier {
     ChessSide timedOutSide,
     ChessSide winnerSide,
   ) async {
-    clockManager.stopRoomClock(roomId);
-    clockManager.cancelAllGraceTimersForRoom(roomId);
-
-    final finalized = await roomService.finishMatch(
-      roomId: roomId,
+    await endMatch(
+      roomId,
       winnerSide: winnerSide,
       endReason: MatchEndReason.timeout,
       overrideRedRemainingMs: timedOutSide == ChessSide.red ? 0 : null,
       overrideBlackRemainingMs: timedOutSide == ChessSide.black ? 0 : null,
+      extra: {'timedOutSide': timedOutSide.value},
     );
-
-    if (finalized == null) {
-      return;
-    }
-
-    broadcastToRoom(roomId, 'game:ended', {
-      'roomId': roomId,
-      'matchId': finalized.matchId,
-      'winnerSide': winnerSide.value,
-      'timedOutSide': timedOutSide.value,
-      'endReason': MatchEndReason.timeout.value,
-      'endedAt': finalized.updatedAt.toIso8601String(),
-      'clocks': {
-        'redRemainingMs': finalized.redRemainingMs,
-        'blackRemainingMs': finalized.blackRemainingMs,
-      },
-    });
   }
 
   Future<void> _handleReconnectGraceExpired(
@@ -804,32 +991,15 @@ class RealtimeHub implements InvitationRealtimeNotifier {
     ChessSide forfeitedSide,
     ChessSide winnerSide,
   ) async {
-    clockManager.stopRoomClock(roomId);
-    clockManager.cancelAllGraceTimersForRoom(roomId);
-
-    final finalized = await roomService.finishMatch(
-      roomId: roomId,
+    await endMatch(
+      roomId,
       winnerSide: winnerSide,
       endReason: MatchEndReason.disconnectForfeit,
-    );
-
-    if (finalized == null) {
-      return;
-    }
-
-    broadcastToRoom(roomId, 'game:ended', {
-      'roomId': roomId,
-      'matchId': finalized.matchId,
-      'winnerSide': winnerSide.value,
-      'forfeitedUserId': userId,
-      'forfeitedSide': forfeitedSide.value,
-      'endReason': MatchEndReason.disconnectForfeit.value,
-      'endedAt': finalized.updatedAt.toIso8601String(),
-      'clocks': {
-        'redRemainingMs': finalized.redRemainingMs,
-        'blackRemainingMs': finalized.blackRemainingMs,
+      extra: {
+        'forfeitedUserId': userId,
+        'forfeitedSide': forfeitedSide.value,
       },
-    });
+    );
   }
 
   void _broadcastRoomUpdates(String roomId, RoomSnapshot snapshot) {

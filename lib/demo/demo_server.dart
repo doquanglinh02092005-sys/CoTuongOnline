@@ -126,7 +126,10 @@ class DemoServer {
     final account = _accounts.values
         .where((a) => a.user.email == email)
         .firstOrNull;
-    if (account == null) throw const ApiException(404, 'Email chưa đăng ký.');
+    if (account == null) {
+      throw const ApiException(404, 'Email chưa đăng ký.', {},
+          'ACCOUNT_NOT_FOUND');
+    }
     if (code != demoOtp) {
       throw const ApiException(400, 'Mã OTP không đúng hoặc đã hết hạn.');
     }
