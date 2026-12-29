@@ -1,0 +1,25 @@
+name: Flutter tests
+
+on:
+  pull_request:
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'tool/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      # Only the app: backend/ is a separate package with its own workflow.
+      - run: dart analyze --no-fatal-warnings lib
+      - run: dart analyze --no-fatal-warnings test
+      - run: dart analyze --no-fatal-warnings tool
+      - run: flutter test
