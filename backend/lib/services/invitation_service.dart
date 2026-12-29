@@ -70,7 +70,7 @@ class InvitationService {
         message: 'Room does not exist.',
       );
     }
-    if (room.status != RoomStatus.waiting) {
+    if (!room.status.isSetup) {
       throw const ApiException(
         statusCode: 409,
         code: 'ROOM_INVALID_STATUS',
@@ -179,7 +179,7 @@ class InvitationService {
         message: 'Associated room no longer exists.',
       );
     }
-    if (room.status != RoomStatus.waiting) {
+    if (!room.status.isSetup) {
       final now = _clock();
       await invitationRepository.updateStatus(
         invitation.id,
@@ -205,6 +205,13 @@ class InvitationService {
       );
     }
 
+    // Join first, so a refused join leaves the invitation pending.
+    final roomSnapshot = await roomService.joinRoom(
+      roomId: room.id,
+      userId: userId,
+      invited: true,
+    );
+
     final now = _clock();
     await invitationRepository.updateStatus(
       invitation.id,
@@ -215,11 +222,6 @@ class InvitationService {
     final updatedInvitation = invitation.copyWith(
       status: InvitationStatus.accepted,
       respondedAt: now,
-    );
-
-    final roomSnapshot = await roomService.joinRoom(
-      roomId: room.id,
-      userId: userId,
     );
 
     notifier?.notifyInvitationResponded(

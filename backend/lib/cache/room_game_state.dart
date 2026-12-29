@@ -54,6 +54,12 @@ class RoomGameState {
   final Map<ChessSide, PlayerConnectionInfo> players;
   final DateTime updatedAt;
 
+  /// Unlimited thinking time: the clocks never run down.
+  final bool untimed;
+
+  /// Keys of every position reached so far, used for the repetition draw.
+  final List<String> positions;
+
   const RoomGameState({
     required this.roomId,
     required this.board,
@@ -69,6 +75,8 @@ class RoomGameState {
     this.lastTurnStartedAt,
     this.winnerSide,
     this.endReason,
+    this.untimed = false,
+    this.positions = const [],
   });
 
   factory RoomGameState.initial({
@@ -81,14 +89,17 @@ class RoomGameState {
     DateTime? now,
   }) {
     final timestamp = (now ?? DateTime.now()).toUtc();
+    final board = XiangqiBoard.initial();
     return RoomGameState(
       roomId: roomId,
       matchId: matchId,
-      board: XiangqiBoard.initial(),
+      board: board,
+      positions: [board.positionKey(ChessSide.red)],
       activeTurn: ChessSide.red,
       moveCount: 0,
       redRemainingMs: initialTimeMs,
       blackRemainingMs: initialTimeMs,
+      untimed: initialTimeMs <= 0,
       incrementMs: incrementMs,
       lastTurnStartedAt: status == 'playing' ? timestamp : null,
       status: status,
@@ -114,6 +125,7 @@ class RoomGameState {
     String? endReason,
     Map<ChessSide, PlayerConnectionInfo>? players,
     DateTime? updatedAt,
+    List<String>? positions,
   }) {
     return RoomGameState(
       roomId: roomId,
@@ -134,12 +146,15 @@ class RoomGameState {
           ? Map<ChessSide, PlayerConnectionInfo>.unmodifiable(players)
           : this.players,
       updatedAt: (updatedAt ?? DateTime.now()).toUtc(),
+      untimed: untimed,
+      positions: positions ?? this.positions,
     );
   }
 
   int currentRemainingMs(ChessSide side, DateTime now) {
     final base = side == ChessSide.red ? redRemainingMs : blackRemainingMs;
-    if (status != 'playing' ||
+    if (untimed ||
+        status != 'playing' ||
         activeTurn != side ||
         lastTurnStartedAt == null) {
       return base;
@@ -166,6 +181,7 @@ class RoomGameState {
       'status': status,
       'activeTurn': activeTurn.value,
       'moveCount': moveCount,
+      'untimed': untimed,
       'clocks': {
         'redRemainingMs': currentRemainingMs(ChessSide.red, refTime),
         'blackRemainingMs': currentRemainingMs(ChessSide.black, refTime),

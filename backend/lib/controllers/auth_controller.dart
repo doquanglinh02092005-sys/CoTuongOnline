@@ -4,11 +4,13 @@ import 'package:shelf_router/shelf_router.dart';
 import '../middlewares/auth_middleware.dart';
 import '../middlewares/json_response.dart';
 import '../services/auth_service.dart';
+import '../services/registration_service.dart';
 
 class AuthController {
   final AuthService authService;
+  final RegistrationService? registrationService;
 
-  const AuthController(this.authService);
+  const AuthController(this.authService, [this.registrationService]);
 
   Router get router {
     final router = Router();
@@ -18,7 +20,59 @@ class AuthController {
     router.post('/forgot-password', _forgotPassword);
     router.post('/verify-otp', _verifyOtp);
     router.post('/reset-password', _resetPassword);
+    final registration = registrationService;
+    if (registration != null) {
+      router.post(
+        '/register',
+        (Request request) => _register(registration, request),
+      );
+      router.post(
+        '/activate',
+        (Request request) => _activate(registration, request),
+      );
+      router.post(
+        '/resend-otp',
+        (Request request) => _resendOtp(registration, request),
+      );
+    }
     return router;
+  }
+
+  Future<Response> _register(
+    RegistrationService registration,
+    Request request,
+  ) async {
+    final result = await registration.register(await readJsonBody(request));
+    return jsonCreated({
+      'success': true,
+      'email': result.email,
+      'expiresAt': result.otpExpiresAt.toUtc().toIso8601String(),
+    });
+  }
+
+  Future<Response> _activate(
+    RegistrationService registration,
+    Request request,
+  ) async {
+    final body = await readJsonBody(request);
+    await registration.activate(
+      email: (body['email'] ?? '').toString(),
+      code: (body['code'] ?? '').toString(),
+    );
+    return jsonOk({'success': true});
+  }
+
+  Future<Response> _resendOtp(
+    RegistrationService registration,
+    Request request,
+  ) async {
+    final body = await readJsonBody(request);
+    final otp = await registration.resendCode((body['email'] ?? '').toString());
+    return jsonOk({
+      'success': true,
+      'expiresAt': otp.expiresAt.toUtc().toIso8601String(),
+      'maxAttempts': otp.maxAttempts,
+    });
   }
 
   Future<Response> _login(Request request) async {

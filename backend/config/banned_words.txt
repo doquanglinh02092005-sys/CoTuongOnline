@@ -1,0 +1,8 @@
+# Từ cấm trong chat (MC-130): mỗi dòng một từ hoặc cụm từ, không phân biệt hoa thường.
+# Sửa file này là có hiệu lực ngay, không cần build lại.
+đồ ngu
+óc chó
+khốn nạn
+mất dạy
+vcl
+đmm

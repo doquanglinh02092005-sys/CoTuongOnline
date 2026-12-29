@@ -1,10 +1,17 @@
 enum RoomStatus {
   waiting,
+  full,
   playing,
   finished,
   closed;
 
   String get value => name;
+
+  /// Seats can still change and a match can be started.
+  bool get isSetup => this == RoomStatus.waiting || this == RoomStatus.full;
+
+  /// A user may be a member of only one open room at a time.
+  bool get isOpen => isSetup || this == RoomStatus.playing;
 
   static RoomStatus fromValue(String value) {
     return RoomStatus.values.firstWhere(
@@ -27,6 +34,14 @@ class RoomModel {
   final DateTime createdAt;
   final DateTime? startedAt;
   final DateTime? endedAt;
+  final String name;
+  final bool isPrivate;
+
+  /// Never serialized to clients.
+  final String? passwordHash;
+  final bool allowTextChat;
+  final bool allowVideoChat;
+  final DateTime? lastActivityAt;
 
   const RoomModel({
     required this.id,
@@ -40,9 +55,17 @@ class RoomModel {
     this.endReason,
     this.startedAt,
     this.endedAt,
+    this.name = '',
+    this.isPrivate = false,
+    this.passwordHash,
+    this.allowTextChat = true,
+    this.allowVideoChat = true,
+    this.lastActivityAt,
   });
 
   RoomModel copyWith({
+    String? hostUserId,
+    DateTime? lastActivityAt,
     RoomStatus? status,
     int? timeControlSeconds,
     int? incrementSeconds,
@@ -54,7 +77,7 @@ class RoomModel {
     return RoomModel(
       id: id,
       roomCode: roomCode,
-      hostUserId: hostUserId,
+      hostUserId: hostUserId ?? this.hostUserId,
       status: status ?? this.status,
       timeControlSeconds: timeControlSeconds ?? this.timeControlSeconds,
       incrementSeconds: incrementSeconds ?? this.incrementSeconds,
@@ -63,6 +86,12 @@ class RoomModel {
       createdAt: createdAt,
       startedAt: startedAt ?? this.startedAt,
       endedAt: endedAt ?? this.endedAt,
+      name: name,
+      isPrivate: isPrivate,
+      passwordHash: passwordHash,
+      allowTextChat: allowTextChat,
+      allowVideoChat: allowVideoChat,
+      lastActivityAt: lastActivityAt ?? this.lastActivityAt,
     );
   }
 
@@ -70,6 +99,10 @@ class RoomModel {
     return {
       'id': id,
       'roomCode': roomCode,
+      'name': name,
+      'isPrivate': isPrivate,
+      'allowTextChat': allowTextChat,
+      'allowVideoChat': allowVideoChat,
       'hostUserId': hostUserId,
       'status': status.value,
       'timeControlSeconds': timeControlSeconds,

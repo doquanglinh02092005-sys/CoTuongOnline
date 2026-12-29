@@ -83,7 +83,7 @@ class MockServer {
 
     if (path.endsWith('/negotiate')) {
       if (demo.userOfToken(_bearer(request)) == null) {
-        await _json(response, 401, {'message': 'Chưa đăng nhập.'});
+        await _json(response, 401, _error('Chưa đăng nhập.'));
         return;
       }
       final id = '${DateTime.now().microsecondsSinceEpoch}';
@@ -117,10 +117,12 @@ class MockServer {
               email: field('email'),
               username: field('username'),
               password: field('password'),
+              confirmPassword: field('confirmPassword'),
+              acceptedTerms: body['acceptedTerms'] == true,
               avatar: body['avatar'] as String?,
             ),
           );
-        case '/api/auth/verify-otp':
+        case '/api/auth/activate':
           demo.verifyOtp(field('email'), field('code'));
         case '/api/auth/resend-otp' || '/api/auth/logout':
           break;
@@ -143,19 +145,32 @@ class MockServer {
               )
               .toJson();
         default:
-          await _json(response, 404, {'message': 'Không có $path'});
+          await _json(response, 404, _error('Không có $path'));
           return;
       }
       await _json(response, 200, result);
     } on ApiException catch (e) {
-      await _json(response, e.status, {
-        'message': e.message,
-        'fields': e.fields,
-      });
+      await _json(
+        response,
+        e.status,
+        _error(e.message, e.code, {
+          ...e.details,
+          if (e.fields.isNotEmpty) 'fields': e.fields,
+        }),
+      );
     } catch (_) {
-      await _json(response, 400, {'message': 'Dữ liệu gửi lên không hợp lệ.'});
+      await _json(response, 400, _error('Dữ liệu gửi lên không hợp lệ.'));
     }
   }
+
+  /// Cùng dạng lỗi với Backend thật.
+  static Map<String, dynamic> _error(
+    String message, [
+    String code = '',
+    Map<String, dynamic> details = const {},
+  ]) => {
+    'error': {'code': code, 'message': message, 'details': details},
+  };
 
   static String _bearer(HttpRequest request) =>
       (request.headers.value('authorization') ?? '').replaceFirst(

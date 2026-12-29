@@ -25,6 +25,7 @@ class OtpService {
   final OtpDeliveryService deliveryService;
   final Duration otpTtl;
   final int maxAttempts;
+  final Duration resendCooldown;
   final Uuid _uuid;
   final DateTime Function() _clock;
   final Random _random;
@@ -36,6 +37,7 @@ class OtpService {
     required this.deliveryService,
     this.otpTtl = const Duration(minutes: 5),
     this.maxAttempts = 5,
+    this.resendCooldown = const Duration(seconds: 60),
     Uuid? uuid,
     DateTime Function()? clock,
     Random? random,
@@ -95,6 +97,63 @@ class OtpService {
     );
 
     return OtpIssueResult(otp: created, plainCode: code);
+  }
+
+  /// Sends an account activation code (MC-50, MC-51).
+  ///
+  /// The previous code stops working only after the new one has been delivered,
+  /// so a failed delivery never leaves the user without a usable code.
+  Future<OtpModel> issueActivationOtp({
+    required String userId,
+    required String email,
+  }) async {
+    const purpose = OtpPurpose.activation;
+    final now = _clock();
+    final latest =
+        await otpRepository.findLatestByEmailAndPurpose(email, purpose);
+    if (latest != null && latest.userId == userId) {
+      final remaining = resendCooldown - now.difference(latest.createdAt);
+      if (remaining > Duration.zero) {
+        final seconds = (remaining.inMilliseconds / 1000).ceil();
+        throw ApiException(
+          statusCode: 429,
+          code: 'OTP_RESEND_TOO_SOON',
+          message: 'Vui lòng đợi $seconds giây rồi gửi lại.',
+          details: {'retryAfterSeconds': seconds},
+        );
+      }
+    }
+
+    final code = _generateSixDigitCode();
+    final expiresAt = now.add(otpTtl);
+    try {
+      await deliveryService.deliverOtp(
+        email: email,
+        code: code,
+        purpose: purpose,
+        expiresAt: expiresAt,
+      );
+    } catch (_) {
+      throw const ApiException(
+        statusCode: 502,
+        code: 'EMAIL_SEND_FAILED',
+        message: 'Không gửi được email. Vui lòng bấm Gửi lại mã.',
+      );
+    }
+
+    await otpRepository.invalidateActiveByUserAndPurpose(userId, purpose);
+    return otpRepository.create(
+      OtpModel(
+        id: _uuid.v4(),
+        userId: userId,
+        email: email,
+        codeHash: _hashOtp(userId, purpose, code),
+        purpose: purpose,
+        maxAttempts: maxAttempts,
+        expiresAt: expiresAt,
+        createdAt: now,
+      ),
+    );
   }
 
   Future<OtpModel> verifyOtp({

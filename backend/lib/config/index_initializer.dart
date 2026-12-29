@@ -23,6 +23,15 @@ class IndexInitializer {
           name: 'idx_users_status_created_at',
         );
 
+    // Usernames differ by more than letter case. Sparse: older accounts do not
+    // have the field.
+    await db.collection(CollectionNames.users).createIndex(
+          keys: {'usernameLower': 1},
+          unique: true,
+          sparse: true,
+          name: 'idx_users_username_lower_unique',
+        );
+
     await db.collection(CollectionNames.profiles).createIndex(
           keys: {'userId': 1},
           unique: true,
@@ -94,6 +103,27 @@ class IndexInitializer {
     await db.collection(CollectionNames.moveHistories).createIndex(
           keys: {'roomId': 1},
           name: 'idx_move_histories_room_id',
+        );
+
+    await db.collection(CollectionNames.savedGames).createIndex(
+          keys: {'redPlayerId': 1, 'savedAt': -1},
+          name: 'idx_saved_games_red',
+        );
+    await db.collection(CollectionNames.savedGames).createIndex(
+          keys: {'blackPlayerId': 1, 'savedAt': -1},
+          name: 'idx_saved_games_black',
+        );
+    await db.collection(CollectionNames.chatMessages).createIndex(
+          keys: {'roomId': 1, 'seq': -1},
+          name: 'idx_chat_messages_room_seq',
+        );
+    await db.collection(CollectionNames.botGames).createIndex(
+          keys: {'userId': 1},
+          name: 'idx_bot_games_user',
+        );
+    await db.collection(CollectionNames.botGames).createIndex(
+          keys: {'status': 1},
+          name: 'idx_bot_games_status',
         );
   }
 }

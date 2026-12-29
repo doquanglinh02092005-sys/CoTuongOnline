@@ -19,6 +19,16 @@ class EnvConfig {
   final Duration reconnectGracePeriod;
   final Duration roomCacheIdleTtl;
 
+  /// Empty means codes are printed to the console instead of emailed.
+  final String smtpHost;
+  final int smtpPort;
+  final String smtpUsername;
+  final String smtpPassword;
+  final String smtpFrom;
+  final bool smtpSsl;
+  final String avatarDirectory;
+  final String bannedWordsFile;
+
   const EnvConfig({
     required this.host,
     required this.port,
@@ -37,6 +47,14 @@ class EnvConfig {
     required this.clockSyncInterval,
     required this.reconnectGracePeriod,
     required this.roomCacheIdleTtl,
+    this.smtpHost = '',
+    this.smtpPort = 587,
+    this.smtpUsername = '',
+    this.smtpPassword = '',
+    this.smtpFrom = '',
+    this.smtpSsl = false,
+    this.avatarDirectory = 'data/avatars',
+    this.bannedWordsFile = 'config/banned_words.txt',
   });
 
   factory EnvConfig.load({String envFilePath = '.env'}) {
@@ -98,6 +116,15 @@ class EnvConfig {
       roomCacheIdleTtl: Duration(
         seconds: readInt('ROOM_CACHE_IDLE_TTL_SECONDS', 1800),
       ),
+      smtpHost: readString('SMTP_HOST', ''),
+      smtpPort: readInt('SMTP_PORT', 587),
+      smtpUsername: readString('SMTP_USERNAME', ''),
+      smtpPassword: readString('SMTP_PASSWORD', ''),
+      smtpFrom: readString('SMTP_FROM', readString('SMTP_USERNAME', '')),
+      smtpSsl: readString('SMTP_SSL', 'false') == 'true',
+      avatarDirectory: readString('AVATAR_DIR', 'data/avatars'),
+      bannedWordsFile:
+          readString('BANNED_WORDS_FILE', 'config/banned_words.txt'),
     );
   }
 }

@@ -82,6 +82,7 @@ class MatchHistoryService {
     required String matchId,
     required ChessSide? winnerSide,
     required MatchEndReason endReason,
+    int moveCount = 0,
   }) {
     final result = switch (winnerSide) {
       ChessSide.red => MatchResult.redWin,
@@ -93,6 +94,7 @@ class MatchHistoryService {
       result: result,
       endReason: endReason,
       endedAt: _clock(),
+      moveCount: moveCount,
     );
   }
 

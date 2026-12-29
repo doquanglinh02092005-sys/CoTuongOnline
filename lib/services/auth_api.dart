@@ -9,6 +9,8 @@ class RegisterData {
   final String email;
   final String username;
   final String password;
+  final String confirmPassword;
+  final bool acceptedTerms;
   final String? avatar;
 
   const RegisterData({
@@ -16,6 +18,8 @@ class RegisterData {
     required this.email,
     required this.username,
     required this.password,
+    required this.confirmPassword,
+    required this.acceptedTerms,
     this.avatar,
   });
 
@@ -24,6 +28,8 @@ class RegisterData {
     'email': email,
     'username': username,
     'password': password,
+    'confirmPassword': confirmPassword,
+    'acceptedTerms': acceptedTerms,
     'avatar': avatar,
   };
 }
@@ -93,7 +99,19 @@ class ApiException implements Exception {
   /// Lỗi theo từng trường, ví dụ {'username': 'Tên tài khoản đã tồn tại'}.
   final Map<String, String> fields;
 
-  const ApiException(this.status, this.message, [this.fields = const {}]);
+  /// Mã lỗi của máy chủ, ví dụ 'EMAIL_SEND_FAILED'; rỗng nếu không có.
+  final String code;
+
+  /// Dữ liệu kèm theo lỗi, ví dụ {'retryAfterSeconds': 30}.
+  final Map<String, dynamic> details;
+
+  const ApiException(
+    this.status,
+    this.message, [
+    this.fields = const {},
+    this.code = '',
+    this.details = const {},
+  ]);
 
   bool get isNetworkError => status == 0 || status >= 500;
 
@@ -113,8 +131,8 @@ abstract interface class AuthApi {
   Future<AppUser> updateProfile(String accessToken, ProfileUpdate data);
 }
 
-/// Gọi REST API đăng ký, đăng nhập, hồ sơ. Đường dẫn là tên tạm, sửa trong lớp này
-/// khi nhóm Backend chốt.
+/// Gọi REST API đăng ký, đăng nhập, hồ sơ. Đường dẫn và dạng lỗi theo
+/// backend/API_CONTRACT.md.
 class HttpAuthApi implements AuthApi {
   final String baseUrl;
   final http.Client _client;
@@ -128,7 +146,7 @@ class HttpAuthApi implements AuthApi {
 
   @override
   Future<void> verifyOtp(String email, String code) =>
-      _post('/api/auth/verify-otp', {'email': email, 'code': code});
+      _post('/api/auth/activate', {'email': email, 'code': code});
 
   @override
   Future<void> resendOtp(String email) =>
@@ -202,13 +220,31 @@ class HttpAuthApi implements AuthApi {
 
     if (response.statusCode >= 200 && response.statusCode < 300) return json;
 
-    final fields = json['fields'];
-    throw ApiException(
-      response.statusCode,
-      json['message'] as String? ?? 'Có lỗi xảy ra, vui lòng thử lại.',
+    throw _toError(response.statusCode, json);
+  }
+
+  /// Máy chủ trả lỗi dạng {error: {code, message, details: {fields}}}.
+  static ApiException _toError(int status, Map<String, dynamic> json) {
+    final error = json['error'];
+    final body = error is Map ? error : const <String, dynamic>{};
+    final code = body['code'];
+    final message = body['message'];
+    final rawDetails = body['details'];
+    final details = rawDetails is Map
+        ? Map<String, dynamic>.from(rawDetails)
+        : const <String, dynamic>{};
+    final fields = details['fields'];
+    return ApiException(
+      status,
+      // Lỗi bất ngờ của máy chủ là câu tiếng Anh kỹ thuật, không đưa ra ngoài.
+      message is String && code != 'INTERNAL_ERROR'
+          ? message
+          : 'Có lỗi xảy ra, vui lòng thử lại.',
       fields is Map
           ? {for (final e in fields.entries) '${e.key}': '${e.value}'}
           : const {},
+      code is String ? code : '',
+      details,
     );
   }
 }

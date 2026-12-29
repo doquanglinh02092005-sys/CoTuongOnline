@@ -45,6 +45,54 @@ class MongoUserRepository implements UserRepository {
   }
 
   @override
+  Future<UserModel?> findByUsernameIgnoreCase(String username) async {
+    final escaped = username.trim().replaceAllMapped(
+          RegExp(r'[\\^$.*+?()\[\]{}|]'),
+          (match) => '\\${match[0]}',
+        );
+    final doc = await _collection.modernFindOne(
+      filter: {
+        'username': {r'$regex': '^$escaped\$', r'$options': 'i'},
+      },
+    );
+    return doc == null ? null : _fromDoc(doc);
+  }
+
+  @override
+  Future<bool> create(UserModel user) async {
+    try {
+      final result = await _collection.insertOne({
+        '_id': MongoCodec.toMongoId(user.id),
+        'username': user.username,
+        'usernameLower': user.username.toLowerCase(),
+        'email': user.email.toLowerCase(),
+        'passwordHash': user.passwordHash,
+        'status': user.status.value,
+        'createdAt': user.createdAt.toUtc(),
+        'activatedAt': user.activatedAt?.toUtc(),
+        'updatedAt': user.updatedAt.toUtc(),
+      });
+      return result.isSuccess;
+    } on MongoDartError {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> activate(String userId, DateTime activatedAt) async {
+    await _collection.updateOne(
+      {'_id': MongoCodec.toMongoId(userId)},
+      {
+        r'$set': {
+          'status': UserStatus.active.value,
+          'activatedAt': activatedAt.toUtc(),
+          'updatedAt': activatedAt.toUtc(),
+        },
+      },
+    );
+  }
+
+  @override
   Future<void> updatePasswordHash(
     String userId,
     String passwordHash,
@@ -114,6 +162,32 @@ class MongoProfileRepository implements ProfileRepository {
   }
 
   @override
+  Future<void> upsert(ProfileModel profile) async {
+    await _collection.updateOne(
+      {'userId': profile.userId},
+      {
+        r'$set': {
+          'displayName': profile.displayName,
+          'avatarUrl': profile.avatarUrl,
+          'phone': profile.phone,
+          'birthDate': profile.birthDate,
+          'gender': profile.gender,
+          'elo': profile.elo,
+          'wins': profile.wins,
+          'losses': profile.losses,
+          'draws': profile.draws,
+          'updatedAt': profile.updatedAt.toUtc(),
+        },
+        r'$setOnInsert': {
+          '_id': MongoCodec.toMongoId(profile.id),
+          'userId': profile.userId,
+        },
+      },
+      upsert: true,
+    );
+  }
+
+  @override
   Future<int> deleteByUserIds(List<String> userIds) async {
     if (userIds.isEmpty) {
       return 0;
@@ -130,6 +204,9 @@ class MongoProfileRepository implements ProfileRepository {
       userId: MongoCodec.fromMongoId(doc['userId']),
       displayName: doc['displayName'] as String,
       avatarUrl: doc['avatarUrl'] as String?,
+      phone: doc['phone'] as String?,
+      birthDate: doc['birthDate'] as String?,
+      gender: doc['gender'] as String?,
       elo: (doc['elo'] as num?)?.toInt() ?? 1200,
       wins: (doc['wins'] as num?)?.toInt() ?? 0,
       losses: (doc['losses'] as num?)?.toInt() ?? 0,

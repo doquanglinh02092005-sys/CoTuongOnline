@@ -70,6 +70,15 @@ class ClockManager {
     var redRemainingMs = state.redRemainingMs;
     var blackRemainingMs = state.blackRemainingMs;
 
+    if (state.untimed) {
+      return ClockMoveComputation(
+        elapsedMoveMs: elapsedMoveMs,
+        redRemainingMs: redRemainingMs,
+        blackRemainingMs: blackRemainingMs,
+        timedOut: false,
+      );
+    }
+
     if (state.activeTurn == ChessSide.red) {
       final afterDeduct = redRemainingMs - elapsedMoveMs;
       if (afterDeduct <= 0) {
@@ -113,7 +122,7 @@ class ClockManager {
   void rescheduleExactTimeout(String roomId) {
     _timeoutTimers.remove(roomId)?.cancel();
     final state = roomBoardCache.get(roomId);
-    if (state == null || state.status != 'playing') {
+    if (state == null || state.status != 'playing' || state.untimed) {
       return;
     }
     final remainingMs = state.currentRemainingMs(state.activeTurn, _clock());
@@ -130,6 +139,9 @@ class ClockManager {
     final state = roomBoardCache.get(roomId);
     if (state == null || state.status != 'playing') {
       stopRoomClock(roomId);
+      return;
+    }
+    if (state.untimed) {
       return;
     }
 
