@@ -1,7 +1,12 @@
 import '../models/chess_models.dart';
 import 'advisor_move_rule.dart';
+import 'cannon_move_rule.dart';
+import 'chariot_move_rule.dart';
+import 'elephant_move_rule.dart';
 import 'general_move_rule.dart';
+import 'horse_move_rule.dart';
 import 'piece_move_rule.dart';
+import 'soldier_move_rule.dart';
 
 class PieceRuleRegistry {
   final Map<PieceType, PieceMoveRule> _rules = {};
@@ -19,6 +24,11 @@ class PieceRuleRegistry {
       initialRules: const [
         GeneralMoveRule(),
         AdvisorMoveRule(),
+        ElephantMoveRule(),
+        HorseMoveRule(),
+        ChariotMoveRule(),
+        CannonMoveRule(),
+        SoldierMoveRule(),
       ],
     );
   }

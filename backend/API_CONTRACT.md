@@ -298,7 +298,7 @@ Verifies receiver, marks invitation `rejected`, and pushes `invitation:rejected`
 
 ## 6. Extensible Move Engine (`MC 17`, `MC 21`, `MC 75`, `MC 76`)
 
-- `PieceRuleRegistry.assignedDefaults()` registers only `GeneralMoveRule` (`MC 17`) and `AdvisorMoveRule` (`MC 21`).
+- `PieceRuleRegistry.assignedDefaults()` registers all seven piece rules: General (`MC 17`), Advisor (`MC 21`), Horse (`MC 23`), Elephant (`MC 24`), Chariot (`MC 25`), Cannon (`MC 26`) and Soldier (`MC 27`).
 - Unregistered piece types cleanly return `reasonCode: "PIECE_RULE_NOT_REGISTERED"`.
 - Future piece rules implement `PieceMoveRule` and register via `registry.register(rule)` with zero changes to `MoveValidator` (`MC 75`) or `CheckEvaluator` (`MC 76`).
 - Every move runs through bounds check, turn/ownership check, friendly-capture block, piece geometry delegation, board-copy simulation, **Flying General (`FLYING_GENERAL`)**, and **Self-Check (`SELF_CHECK`)**.

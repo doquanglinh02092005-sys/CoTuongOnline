@@ -217,11 +217,8 @@ void main() {
       validator = MoveValidator(registry: registry, checkEvaluator: evaluator);
     });
 
-    test('default registry registers ONLY General and Advisor', () {
-      expect(
-        registry.registeredTypes,
-        equals({PieceType.general, PieceType.advisor}),
-      );
+    test('default registry registers all seven piece types', () {
+      expect(registry.registeredTypes, equals(PieceType.values.toSet()));
 
       final initial = XiangqiBoard.initial();
       final chariotAttempt = validator.validateMove(
@@ -229,8 +226,7 @@ void main() {
         const ChessMove(fromRow: 9, fromCol: 0, toRow: 8, toCol: 0),
         activeTurn: ChessSide.red,
       );
-      expect(chariotAttempt.isValid, isFalse);
-      expect(chariotAttempt.reasonCode, 'PIECE_RULE_NOT_REGISTERED');
+      expect(chariotAttempt.isValid, isTrue);
     });
 
     test('MC 17 - General moves 1 step orthogonal inside own 3x3 palace only', () {
