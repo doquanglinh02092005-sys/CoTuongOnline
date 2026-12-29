@@ -1,0 +1,7 @@
+body { font-family: system-ui, sans-serif; max-width: 26rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+label { display: block; margin-top: .75rem; }
+input, select, button { font: inherit; width: 100%; box-sizing: border-box; padding: .4rem; }
+input[type=checkbox] { width: auto; }
+button { margin-top: 1rem; cursor: pointer; }
+.error { color: #b00020; display: block; min-height: 1em; }
+.note { color: #555; }

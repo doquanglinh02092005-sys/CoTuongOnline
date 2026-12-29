@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đăng ký - CoTuongOnline</title>
+<link rel="stylesheet" href="auth.css">
+<h1>Đăng ký</h1>
+<form id="form" novalidate>
+  <label>Tên đăng nhập <input name="username" autocomplete="username"></label><small class="error" data-for="username"></small>
+  <label>Họ tên <input name="fullName" autocomplete="name"></label><small class="error" data-for="fullName"></small>
+  <label>Email <input name="email" type="email" autocomplete="email"></label><small class="error" data-for="email"></small>
+  <label>Mật khẩu <input name="password" type="password" autocomplete="new-password"></label><small class="error" data-for="password"></small>
+  <label>Xác nhận mật khẩu <input name="confirmPassword" type="password" autocomplete="new-password"></label><small class="error" data-for="confirmPassword"></small>
+  <label>Số điện thoại (không bắt buộc) <input name="phone" type="tel"></label><small class="error" data-for="phone"></small>
+  <label>Ngày sinh (không bắt buộc) <input name="birthDate" type="date"></label><small class="error" data-for="birthDate"></small>
+  <label>Giới tính (không bắt buộc)
+    <select name="gender"><option value=""></option><option value="male">Nam</option><option value="female">Nữ</option><option value="other">Khác</option></select>
+  </label><small class="error" data-for="gender"></small>
+  <label><input name="acceptedTerms" type="checkbox"> Tôi đồng ý điều khoản sử dụng</label><small class="error" data-for="acceptedTerms"></small>
+  <button>Đăng ký</button>
+  <p class="error" id="general" role="alert"></p>
+</form>
+<script type="module">
+  import { register } from './auth-flow.js';
+  const form = document.getElementById('form');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    form.querySelectorAll('[data-for], #general').forEach(e => e.textContent = '');
+    const body = Object.fromEntries(new FormData(form));
+    body.acceptedTerms = form.acceptedTerms.checked;
+    const result = await register(body);
+    if (result.next) { location.href = 'verify.html'; return; }
+    for (const [field, message] of Object.entries(result.fields)) {
+      const slot = form.querySelector(`[data-for="${field}"]`) ?? document.getElementById('general');
+      slot.textContent = message;
+    }
+    if (result.message) document.getElementById('general').textContent = result.message;
+    button.disabled = false;
+  });
+</script>

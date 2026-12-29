@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thử WebRTC (MC-115)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1rem; }
+  video { width: 45%; min-width: 14rem; background: #000; }
+  pre { background: #f3f3f3; padding: .5rem; white-space: pre-wrap; }
+</style>
+<h1>Thử gọi video giữa 2 máy</h1>
+<p>Hai máy mở trang này (qua HTTPS), nhập cùng một mã rồi bấm Vào.</p>
+<input id="room" placeholder="Mã (ít nhất 4 ký tự)" maxlength="40">
+<button id="join">Vào</button>
+<div><video id="local" autoplay playsinline muted></video> <video id="remote" autoplay playsinline></video></div>
+<p>Trạng thái: <b id="state">chưa kết nối</b> · Đã nối được: <b id="elapsed">0</b> giây · Đường đi: <b id="path">-</b> · Trễ khứ hồi: <b id="rtt">-</b></p>
+<pre id="log"></pre>
+<script>
+  const $ = id => document.getElementById(id);
+  const log = text => $('log').textContent += `${new Date().toLocaleTimeString()} ${text}\n`;
+  let pc, ws, connectedAt, pending = [];
+
+  $('join').onclick = async () => {
+    const room = $('room').value.trim();
+    if (room.length < 4) return log('Mã cần ít nhất 4 ký tự');
+    $('join').disabled = true;
+    try {
+      const media = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+      $('local').srcObject = media;
+      const config = await (await fetch('/poc/ice-config')).json();
+      pc = new RTCPeerConnection({
+        iceServers: config.iceServers.map(s => s.username ? s : { urls: s.urls })
+      });
+      media.getTracks().forEach(t => pc.addTrack(t, media));
+      pc.ontrack = e => $('remote').srcObject = e.streams[0];
+      pc.onicecandidate = e => e.candidate && send({ type: 'ice', candidate: e.candidate });
+      pc.onicecandidateerror = e => log(`Lỗi ICE ${e.errorCode} ${e.url}`);
+      pc.onconnectionstatechange = () => {
+        $('state').textContent = pc.connectionState;
+        log('Kết nối: ' + pc.connectionState);
+        if (pc.connectionState === 'connected') connectedAt ??= Date.now();
+        else connectedAt = undefined;
+      };
+    } catch (error) {
+      log(error.name === 'NotAllowedError'
+        ? 'Bạn đã chặn camera/micro. Bấm biểu tượng ổ khóa cạnh địa chỉ để cho phép rồi tải lại.'
+        : 'Lỗi: ' + error.message);
+      $('join').disabled = false;
+      return;
+    }
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/poc/ws?room=${encodeURIComponent(room)}`);
+    ws.onopen = () => log('Đã vào, chờ máy kia...');
+    ws.onclose = e => log('Mất kênh tín hiệu ' + (e.reason === 'full' ? '(mã này đã đủ 2 máy)' : ''));
+    let queue = Promise.resolve(); // xử lý tín hiệu lần lượt
+    ws.onmessage = e => queue = queue.then(() => handle(JSON.parse(e.data))).catch(err => log('Lỗi: ' + err.message));
+  };
+
+  const send = message => ws?.readyState === 1 && ws.send(JSON.stringify(message));
+
+  async function handle(message) {
+    if (message.type === 'start') {
+      await pc.setLocalDescription(await pc.createOffer());
+      send({ type: 'sdp', description: pc.localDescription });
+    } else if (message.type === 'sdp') {
+      await pc.setRemoteDescription(message.description);
+      for (const c of pending.splice(0)) await pc.addIceCandidate(c);
+      if (message.description.type === 'offer') {
+        await pc.setLocalDescription(await pc.createAnswer());
+        send({ type: 'sdp', description: pc.localDescription });
+      }
+    } else if (message.type === 'ice') {
+      if (pc.remoteDescription) await pc.addIceCandidate(message.candidate);
+      else pending.push(message.candidate);
+    } else if (message.type === 'bye') {
+      log('Máy kia đã rời. Tải lại trang để thử lại.');
+    }
+  }
+
+  setInterval(async () => {
+    if (!connectedAt) return;
+    $('elapsed').textContent = Math.round((Date.now() - connectedAt) / 1000);
+    const stats = await pc.getStats();
+    stats.forEach(report => {
+      if (report.type !== 'candidate-pair' || !report.nominated || report.state !== 'succeeded') return;
+      const local = stats.get(report.localCandidateId), remote = stats.get(report.remoteCandidateId);
+      $('path').textContent = `${local?.candidateType} ↔ ${remote?.candidateType}`;
+      if (report.currentRoundTripTime !== undefined) $('rtt').textContent = Math.round(report.currentRoundTripTime * 1000) + ' ms';
+    });
+  }, 1000);
+</script>

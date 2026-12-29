@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đăng nhập - CoTuongOnline</title>
+<link rel="stylesheet" href="auth.css">
+<h1>Đăng nhập</h1>
+<p id="notice"></p>
+<p class="note">Trang giữ chỗ: phần đăng nhập thuộc MC-63 và giao diện của nhóm.</p>
+<script>
+  if (new URLSearchParams(location.search).has('activated'))
+    document.getElementById('notice').textContent = 'Tài khoản đã kích hoạt, mời bạn đăng nhập.';
+</script>

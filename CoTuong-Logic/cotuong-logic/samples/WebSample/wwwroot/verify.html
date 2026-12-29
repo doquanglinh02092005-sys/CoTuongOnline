@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nhập mã OTP - CoTuongOnline</title>
+<link rel="stylesheet" href="auth.css">
+<h1>Xác thực email</h1>
+<p>Nhập mã 6 số đã gửi tới <strong id="email"></strong>.</p>
+<form id="form" novalidate>
+  <label>Mã OTP <input id="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+  <p class="error" id="message" role="alert"></p>
+  <button id="confirm">Xác nhận</button>
+  <button type="button" id="resend">Gửi lại mã</button>
+</form>
+<script type="module">
+  import { pendingEmail, clearPending, maskEmail, verify, resend } from './auth-flow.js';
+  const $ = id => document.getElementById(id);
+  if (!pendingEmail()) location.replace('register.html');
+  else {
+    $('email').textContent = maskEmail(pendingEmail());
+    $('message').textContent = sessionStorage.getItem('otpNotice') || '';
+  }
+  $('code').addEventListener('input', () => $('code').value = $('code').value.replace(/\D/g, '').slice(0, 6));
+
+  let timer;
+  function countdown(seconds) {
+    clearInterval(timer);
+    const end = Date.now() + seconds * 1000;
+    const tick = () => {
+      const left = Math.ceil((end - Date.now()) / 1000);
+      $('resend').disabled = left > 0;
+      $('resend').textContent = left > 0 ? `Gửi lại mã (${left}s)` : 'Gửi lại mã';
+      if (left <= 0) clearInterval(timer);
+    };
+    timer = setInterval(tick, 500);
+    tick();
+  }
+
+  $('form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if ($('code').value.length !== 6) { $('message').textContent = 'Mã gồm 6 chữ số.'; return; }
+    $('confirm').disabled = true;
+    const result = await verify($('code').value);
+    $('message').textContent = result.message;
+    if (result.done) {
+      clearPending();
+      setTimeout(() => location.href = 'login.html?activated=1', 1500);
+    } else $('confirm').disabled = false;
+  });
+
+  $('resend').addEventListener('click', async () => {
+    $('resend').disabled = true;
+    const result = await resend();
+    $('message').textContent = result.message;
+    if (result.wait) countdown(result.wait); else $('resend').disabled = false;
+  });
+</script>
