@@ -91,11 +91,20 @@ class SignalRHub implements RealtimeHub {
       _status.value = HubStatus.disconnected;
       return;
     }
-    _status.value = HubStatus.reconnecting;
+    _status.value = HubStatus.failed;
     _retryTimer?.cancel();
     _retryTimer = Timer(const Duration(seconds: 3), () {
       if (_wanted) _open();
     });
+  }
+
+  @override
+  Future<void> retry() async {
+    // Đang có lần thử khác chạy thì để lần đó làm tiếp.
+    if (!_wanted || _connection != null) return;
+    _retryTimer?.cancel();
+    _status.value = HubStatus.reconnecting;
+    await _open();
   }
 
   @override

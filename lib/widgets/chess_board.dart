@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../game/xiangqi_rules.dart';
 import '../models/chess_piece.dart';
 
-class ChessBoard extends StatelessWidget {
+/// Bàn cờ: bấm chọn rồi bấm ô đến, hoặc kéo thả quân.
+class ChessBoard extends StatefulWidget {
   final List<ChessPiece> pieces;
   final int? selectedIndex;
   final void Function(int row, int col) onSquareTap;
@@ -22,6 +24,9 @@ class ChessBoard extends StatelessWidget {
   final bool flipped;
   final bool enabled;
 
+  /// Bên được kéo quân: true là đỏ, false là đen, null là không ai.
+  final bool? movable;
+
   const ChessBoard({
     super.key,
     required this.pieces,
@@ -33,10 +38,61 @@ class ChessBoard extends StatelessWidget {
     this.checkedSide,
     this.flipped = false,
     this.enabled = true,
+    this.movable,
   });
+
+  @override
+  State<ChessBoard> createState() => _ChessBoardState();
+}
+
+class _ChessBoardState extends State<ChessBoard> {
+  List<ChessPiece> get pieces => widget.pieces;
+  bool get flipped => widget.flipped;
+
+  /// Quân đang kéo và vị trí ngón tay (hoặc chuột) trên bàn cờ.
+  (int, int)? dragFrom;
+  Offset dragAt = Offset.zero;
+  bool wasSelected = false;
 
   int _viewRow(int row) => flipped ? 9 - row : row;
   int _viewCol(int col) => flipped ? 8 - col : col;
+
+  @override
+  void didUpdateWidget(ChessBoard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Bàn cờ bị khóa giữa chừng thì quân đang kéo về chỗ cũ.
+    if (!widget.enabled) dragFrom = null;
+  }
+
+  bool canDrag((int, int)? square) =>
+      widget.enabled &&
+      square != null &&
+      pieces.any((p) => (p.row, p.col) == square && p.isRed == widget.movable);
+
+  void startDrag((int, int) square, Offset at) {
+    final i = widget.selectedIndex;
+    wasSelected =
+        i != null && i >= 0 && (pieces[i].row, pieces[i].col) == square;
+    if (!wasSelected) widget.onSquareTap(square.$1, square.$2);
+    setState(() {
+      dragFrom = square;
+      dragAt = at;
+    });
+  }
+
+  void endDrag((int, int)? to) {
+    final from = dragFrom;
+    if (from == null) return;
+    setState(() => dragFrom = null);
+    if (to == null) return;
+    // Thả tại chỗ là một cú bấm: bấm lại quân đang chọn thì bỏ chọn.
+    if (to == from) {
+      if (wasSelected) widget.onSquareTap(to.$1, to.$2);
+      return;
+    }
+    // Thả nhầm lên quân mình thì chỉ trả quân về, không chọn quân kia.
+    if (!canDrag(to)) widget.onSquareTap(to.$1, to.$2);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,6 +123,14 @@ class ChessBoard extends StatelessWidget {
             );
           }
 
+          // Ô gần vị trí chạm nhất, null nếu ở ngoài bàn cờ.
+          (int, int)? squareAt(Offset p) {
+            final col = ((p.dx - margin) / stepX).round();
+            final row = ((p.dy - margin) / stepY).round();
+            if (row < 0 || row > 9 || col < 0 || col > 8) return null;
+            return (_viewRow(row), _viewCol(col));
+          }
+
           return Container(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(12),
@@ -86,25 +150,45 @@ class ChessBoard extends StatelessWidget {
               ],
             ),
 
-            child: GestureDetector(
+            child: RawGestureDetector(
               behavior: HitTestBehavior.opaque,
               // Trình đọc màn hình gửi thao tác chạm không kèm tọa độ, nên phải
               // để trình duyệt chuyển cú nhấp thật xuống bàn cờ.
               excludeFromSemantics: true,
 
-              onTapUp: !enabled
-                  ? null
-                  : (event) {
-                      final col = ((event.localPosition.dx - margin) / stepX)
-                          .round();
-
-                      final row = ((event.localPosition.dy - margin) / stepY)
-                          .round();
-
-                      if (row >= 0 && row < 10 && col >= 0 && col < 9) {
-                        onSquareTap(_viewRow(row), _viewCol(col));
-                      }
-                    },
+              gestures: {
+                TapGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                      TapGestureRecognizer.new,
+                      (tap) => tap.onTapUp = !widget.enabled
+                          ? null
+                          : (event) {
+                              final square = squareAt(event.localPosition);
+                              if (square != null) {
+                                widget.onSquareTap(square.$1, square.$2);
+                              }
+                            },
+                    ),
+                PieceDragRecognizer:
+                    GestureRecognizerFactoryWithHandlers<PieceDragRecognizer>(
+                      PieceDragRecognizer.new,
+                      (drag) => drag
+                        ..canStart = ((at) => canDrag(squareAt(at)))
+                        ..onStart = (event) {
+                          final square = squareAt(event.localPosition);
+                          if (canDrag(square)) {
+                            startDrag(square!, event.localPosition);
+                          }
+                        }
+                        ..onUpdate = (event) {
+                          if (dragFrom != null) {
+                            setState(() => dragAt = event.localPosition);
+                          }
+                        }
+                        ..onEnd = ((_) => endDrag(squareAt(dragAt)))
+                        ..onCancel = (() => endDrag(null)),
+                    ),
+              },
 
               child: Stack(
                 children: [
@@ -118,23 +202,23 @@ class ChessBoard extends StatelessWidget {
                     ),
                   ),
 
-                  if (lastMove case final move?) ...[
+                  if (widget.lastMove case final move?) ...[
                     at(
                       move.fromRow,
                       move.fromCol,
                       pieceSize * 0.5,
-                      const SquareMark(color: Color(0xFF2F6FB0), filled: true),
+                      const LastMoveMark(filled: true),
                     ),
                     at(
                       move.toRow,
                       move.toCol,
-                      pieceSize * 1.16,
-                      const SquareMark(color: Color(0xFF2F6FB0)),
+                      pieceSize * 1.24,
+                      const LastMoveMark(),
                     ),
                   ],
 
                   for (final piece in pieces)
-                    if (piece.isRed == checkedSide &&
+                    if (piece.isRed == widget.checkedSide &&
                         (piece.name == '帥' || piece.name == '將'))
                       at(
                         piece.row,
@@ -145,36 +229,68 @@ class ChessBoard extends StatelessWidget {
 
                   // Khóa theo ô để hiệu ứng chọn không nhảy sang quân khác.
                   for (int i = 0; i < pieces.length; i++)
-                    at(
-                      pieces[i].row,
-                      pieces[i].col,
-                      pieceSize,
-                      buildPiece(pieces[i], pieceSize, selectedIndex == i),
-                      ValueKey((pieces[i].row, pieces[i].col, pieces[i].name)),
-                    ),
+                    if ((pieces[i].row, pieces[i].col) != dragFrom)
+                      at(
+                        pieces[i].row,
+                        pieces[i].col,
+                        pieceSize,
+                        buildPiece(
+                          pieces[i],
+                          pieceSize,
+                          widget.selectedIndex == i,
+                        ),
+                        ValueKey((
+                          pieces[i].row,
+                          pieces[i].col,
+                          pieces[i].name,
+                        )),
+                      ),
 
-                  if (hint case final move?) ...[
+                  // Gợi ý: vòng xanh quanh quân cần đi, chấm xanh ở ô đến
+                  // (vòng xanh nếu nước đó ăn quân).
+                  if (widget.hint case final move?) ...[
                     at(
                       move.fromRow,
                       move.fromCol,
-                      pieceSize * 1.16,
-                      const SquareMark(color: Color(0xFF7A3FA0)),
+                      pieceSize * 1.24,
+                      const HintMark(ring: true),
                     ),
-                    at(
-                      move.toRow,
-                      move.toCol,
-                      pieceSize * 1.16,
-                      const SquareMark(color: Color(0xFF7A3FA0)),
-                    ),
+                    if (_isOccupied(move.to))
+                      at(
+                        move.toRow,
+                        move.toCol,
+                        pieceSize * 1.24,
+                        const HintMark(ring: true),
+                      )
+                    else
+                      at(
+                        move.toRow,
+                        move.toCol,
+                        pieceSize * 0.46,
+                        const HintMark(ring: false),
+                      ),
                   ],
 
-                  for (final target in legalTargets)
+                  for (final target in widget.legalTargets)
                     at(
                       target ~/ 9,
                       target % 9,
                       _isOccupied(target) ? pieceSize * 1.12 : pieceSize * 0.34,
                       LegalMark(capture: _isOccupied(target)),
                     ),
+
+                  // Quân đang kéo đi theo ngón tay, nằm trên cùng.
+                  for (final piece in pieces)
+                    if ((piece.row, piece.col) == dragFrom)
+                      Positioned(
+                        left: dragAt.dx - pieceSize * 0.6,
+                        top: dragAt.dy - pieceSize * 0.6,
+                        width: pieceSize * 1.2,
+                        height: pieceSize * 1.2,
+                        child: IgnorePointer(
+                          child: buildPiece(piece, pieceSize * 1.2, true),
+                        ),
+                      ),
                 ],
               ),
             ),
@@ -264,20 +380,63 @@ class ChessBoard extends StatelessWidget {
   }
 }
 
-// Khung vuông đánh dấu nước vừa đi hoặc nước gợi ý
-class SquareMark extends StatelessWidget {
-  final Color color;
+/// Nhận kéo ngay khi chạm vào quân đi được, để trang không cuộn theo ngón tay.
+class PieceDragRecognizer extends PanGestureRecognizer {
+  bool Function(Offset at) canStart = (_) => false;
+
+  PieceDragRecognizer() {
+    dragStartBehavior = DragStartBehavior.down;
+  }
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      super.isPointerAllowed(event) && canStart(event.localPosition);
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
+  }
+}
+
+// Nước vừa đi: chấm xanh dương ở ô cũ, vòng xanh dương ở ô mới
+class LastMoveMark extends StatelessWidget {
+  static const color = Color(0xFF2F6FB0);
+
   final bool filled;
 
-  const SquareMark({super.key, required this.color, this.filled = false});
+  const LastMoveMark({super.key, this.filled = false});
 
   @override
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: filled ? color.withValues(alpha: 0.45) : null,
-        borderRadius: BorderRadius.circular(6),
-        border: filled ? null : Border.all(color: color, width: 2.5),
+        shape: BoxShape.circle,
+        color: filled ? color.withValues(alpha: 0.7) : null,
+        border: filled ? null : Border.all(color: color, width: 3.5),
+      ),
+    );
+  }
+}
+
+// Ô của nước gợi ý
+class HintMark extends StatelessWidget {
+  static const color = Color(0xFF1E9E4A);
+
+  final bool ring;
+
+  const HintMark({super.key, required this.ring});
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: ring ? null : color,
+        border: Border.all(
+          color: ring ? color : Colors.white,
+          width: ring ? 4.5 : 1.5,
+        ),
       ),
     );
   }

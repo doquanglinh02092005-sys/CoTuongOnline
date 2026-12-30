@@ -47,7 +47,15 @@ class DemoAuthApi implements AuthApi {
       _run(() => server.verifyOtp(email, code));
 
   @override
-  Future<void> resendOtp(String email) => _run(() {});
+  Future<void> resendOtp(String email) => _run(() => server.sendOtp(email));
+
+  @override
+  Future<void> forgotPassword(String email) =>
+      _run(() => server.sendOtp(email, reset: true));
+
+  @override
+  Future<void> resetPassword(String email, String code, String newPassword) =>
+      _run(() => server.resetPassword(email, code, newPassword));
 
   @override
   Future<AuthTokens> login(String username, String password) =>
@@ -99,6 +107,9 @@ class DemoHub implements RealtimeHub {
     server.connect(username, _receive);
     _status.value = HubStatus.connected;
   }
+
+  @override
+  Future<void> retry() => connect();
 
   @override
   Future<void> disconnect() async {

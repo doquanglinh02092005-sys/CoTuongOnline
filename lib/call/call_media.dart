@@ -1,26 +1,59 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../services/app_config.dart';
 
 enum MediaErrorKind { denied, notFound, busy, unknown }
 
+/// Không mở được thiết bị; nói rõ là micro, camera hay cả hai.
 class MediaException implements Exception {
   final MediaErrorKind kind;
-  final bool video;
+  final bool mic;
+  final bool camera;
 
-  const MediaException(this.kind, {required this.video});
+  const MediaException(this.kind, {this.mic = false, this.camera = false});
 
-  String get message {
-    final device = video ? 'Camera/Micro' : 'Micro';
-    return switch (kind) {
-      MediaErrorKind.denied =>
-        'Bạn đã từ chối quyền $device. Hãy mở cài đặt quyền của trình duyệt '
-            'hoặc thiết bị, cho phép CoTuong rồi gọi lại.',
-      MediaErrorKind.notFound => 'Không tìm thấy $device trên thiết bị.',
-      MediaErrorKind.busy => '$device đang được ứng dụng khác sử dụng.',
-      MediaErrorKind.unknown => 'Không mở được $device, vui lòng thử lại.',
+  /// Micro vẫn dùng được nên còn gọi thoại được.
+  bool get canVoice => camera && !mic;
+
+  String get device => mic && camera
+      ? 'Micro và Camera'
+      : camera
+      ? 'Camera'
+      : 'Micro';
+
+  /// Trình duyệt chỉ cho dùng micro, camera trên HTTPS hoặc localhost.
+  static bool get _insecurePage =>
+      kIsWeb &&
+      Uri.base.scheme == 'http' &&
+      !const {'localhost', '127.0.0.1'}.contains(Uri.base.host);
+
+  String get message => switch (kind) {
+    _ when _insecurePage =>
+      '$device chỉ dùng được khi mở trang bằng địa chỉ https://.',
+    MediaErrorKind.denied => '$device đang bị chặn. $_howToAllow',
+    MediaErrorKind.notFound => 'Không tìm thấy $device trên thiết bị.',
+    MediaErrorKind.busy => '$device đang được ứng dụng khác sử dụng.',
+    MediaErrorKind.unknown => 'Không mở được $device, vui lòng thử lại.',
+  };
+
+  String get _howToAllow {
+    if (kIsWeb) {
+      return 'Để bật lại: bấm biểu tượng bên trái địa chỉ trang web, '
+          'cho phép $device rồi gọi lại.';
+    }
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.macOS =>
+        'Để bật lại: mở Cài đặt hệ thống > Quyền riêng tư & Bảo mật > '
+            '$device, bật cho ứng dụng này rồi gọi lại.',
+      TargetPlatform.windows =>
+        'Để bật lại: mở Cài đặt > Quyền riêng tư & bảo mật > $device, '
+            'bật quyền truy cập rồi gọi lại.',
+      _ =>
+        'Để bật lại: mở Cài đặt của máy, chọn ứng dụng này, '
+            'cho phép $device rồi gọi lại.',
     };
   }
 }
@@ -48,6 +81,9 @@ abstract interface class CallMedia {
 
   /// true nếu mạng đang yếu, đo từ thống kê của kết nối.
   Future<bool> isWeak();
+
+  /// Giảm hoặc trả lại chất lượng hình gửi đi.
+  Future<void> setLowQuality(bool low);
   Future<void> close();
 }
 
@@ -75,34 +111,70 @@ class WebRtcMedia implements CallMedia {
   int _lastLost = 0;
   int _lastReceived = 0;
 
+  static Future<MediaStream> _request({
+    required bool audio,
+    required bool video,
+  }) => navigator.mediaDevices.getUserMedia({
+    'audio': audio,
+    'video': video
+        ? {
+            'facingMode': 'user',
+            'width': {'ideal': 640},
+            'height': {'ideal': 480},
+          }
+        : false,
+  });
+
+  static MediaErrorKind _kindOf(Object error) {
+    final text = '$error'.toLowerCase();
+    if (text.contains('notallowed') ||
+        text.contains('denied') ||
+        text.contains('permission')) {
+      return MediaErrorKind.denied;
+    }
+    if (text.contains('notfound')) return MediaErrorKind.notFound;
+    if (text.contains('notreadable')) return MediaErrorKind.busy;
+    return MediaErrorKind.unknown;
+  }
+
+  /// Thử riêng một thiết bị; null nếu mở được.
+  static Future<MediaErrorKind?> _probe({required bool video}) async {
+    try {
+      await _stop(await _request(audio: !video, video: video));
+      return null;
+    } catch (e) {
+      return _kindOf(e);
+    }
+  }
+
   static Future<MediaStream> _capture({
     required bool audio,
     required bool video,
   }) async {
     try {
-      return await navigator.mediaDevices.getUserMedia({
-        'audio': audio,
-        'video': video
-            ? {
-                'facingMode': 'user',
-                'width': {'ideal': 640},
-                'height': {'ideal': 480},
-              }
-            : false,
-      });
+      return await _request(audio: audio, video: video);
     } catch (e) {
-      final text = '$e'.toLowerCase();
-      final kind =
-          text.contains('notallowed') ||
-              text.contains('denied') ||
-              text.contains('permission')
-          ? MediaErrorKind.denied
-          : text.contains('notfound')
-          ? MediaErrorKind.notFound
-          : text.contains('notreadable')
-          ? MediaErrorKind.busy
-          : MediaErrorKind.unknown;
-      throw MediaException(kind, video: video);
+      final kind = _kindOf(e);
+      if (!audio || !video) {
+        throw MediaException(kind, mic: audio, camera: video);
+      }
+      // Lỗi khi xin cả hai không cho biết thiết bị nào hỏng, nên thử từng cái.
+      final mic = await _probe(video: false);
+      final camera = await _probe(video: true);
+      if (mic == null && camera == null) {
+        throw const MediaException(
+          MediaErrorKind.unknown,
+          mic: true,
+          camera: true,
+        );
+      }
+      throw MediaException(
+        mic ?? camera!,
+        mic: mic != null,
+        // Hai lỗi khác nhau thì báo lỗi micro trước vì thiếu micro là không
+        // gọi được.
+        camera: camera != null && (mic == null || mic == camera),
+      );
     }
   }
 
@@ -285,12 +357,17 @@ class WebRtcMedia implements CallMedia {
     var lost = 0;
     var received = 0;
     var rtt = 0.0;
+    var peerLoss = 0.0;
     for (final report in await peer.getStats()) {
       final v = report.values;
       double number(String key) => double.tryParse('${v[key] ?? 0}') ?? 0;
       if (report.type == 'inbound-rtp') {
         lost += number('packetsLost').round();
         received += number('packetsReceived').round();
+      } else if (report.type == 'remote-inbound-rtp') {
+        // Bên kia báo lại tỉ lệ gói của mình bị mất trên đường gửi.
+        final value = number('fractionLost');
+        if (value > peerLoss) peerLoss = value;
       } else if (report.type == 'candidate-pair' && v['state'] == 'succeeded') {
         final value = number('currentRoundTripTime');
         if (value > rtt) rtt = value;
@@ -301,7 +378,26 @@ class WebRtcMedia implements CallMedia {
     _lastLost = lost;
     _lastReceived = received;
     final total = newLost + newReceived;
-    return rtt > 0.4 || (total > 20 && newLost / total > 0.08);
+    return rtt > 0.4 ||
+        peerLoss > 0.08 ||
+        (total > 20 && newLost / total > 0.08);
+  }
+
+  @override
+  Future<void> setLowQuality(bool low) async {
+    final sender = _videoSender;
+    if (sender == null) return;
+    final parameters = sender.parameters;
+    for (final e in parameters.encodings ?? const <RTCRtpEncoding>[]) {
+      e.maxBitrate = low ? 150000 : 1200000;
+      e.maxFramerate = low ? 12 : 30;
+      e.scaleResolutionDownBy = low ? 2.0 : 1.0;
+    }
+    try {
+      await sender.setParameters(parameters);
+    } catch (e) {
+      debugPrint('Không đổi được chất lượng hình: $e');
+    }
   }
 
   static Future<void> _stop(MediaStream? stream) async {

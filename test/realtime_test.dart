@@ -3,6 +3,7 @@ library;
 
 import 'dart:io';
 
+import 'package:co_tuong/models/room.dart';
 import 'package:co_tuong/demo/demo_server.dart';
 import 'package:co_tuong/game/game_controller.dart';
 import 'package:co_tuong/services/app_services.dart';
@@ -51,7 +52,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     server = await MockServer.start(
       port: 0,
-      demo: DemoServer(leaveGrace: const Duration(seconds: 1)),
+      demo: DemoServer(leaveGrace: const Duration(seconds: 5)),
     );
     a = await client('linh');
     b = await client('banbe');
@@ -67,8 +68,9 @@ void main() {
   });
 
   Future<(OnlineGameController, OnlineGameController)> startGame() async {
-    await a.room.createRoom(10);
+    await a.room.createRoom(const RoomOptions());
     await b.room.joinRoom(a.room.room!.code);
+    await a.room.setReady(true);
     await b.room.setReady(true);
     await until(() => a.room.room!.allReady, 'sẵn sàng');
     await a.room.startGame();
@@ -85,7 +87,7 @@ void main() {
     final invites = <dynamic>[];
     b.room.invites.listen(invites.add);
 
-    await a.room.createRoom(5);
+    await a.room.createRoom(const RoomOptions(minutes: 5));
     final code = a.room.room!.code;
     expect(a.room.room!.members.single.isHost, isTrue);
 
@@ -124,7 +126,7 @@ void main() {
   });
 
   test('chat gửi, nhận và thu hồi tức thì', () async {
-    await a.room.createRoom(10);
+    await a.room.createRoom(const RoomOptions());
     await a.room.sendMessage('đợi mình nhé');
     await b.room.joinRoom(a.room.room!.code);
     expect(b.room.messages.single.text, 'đợi mình nhé');
@@ -175,8 +177,11 @@ void main() {
     ga.tapSquare(7, 2);
     await until(() => gb.moves.length == 1, 'nước đầu');
 
+    // Nối lại rất nhanh nên ghi lại trạng thái thay vì hỏi định kỳ.
+    var dropped = false;
+    a.hub.status.addListener(() => dropped = dropped || !online(a));
     server.dropConnections();
-    await until(() => !online(a), 'nhận ra mất mạng');
+    await until(() => dropped, 'nhận ra mất mạng');
     await until(() => online(a) && online(b), 'nối lại');
     await until(() => !ga.opponentOffline, 'đối thủ online lại');
     expect(ga.moves, hasLength(1));

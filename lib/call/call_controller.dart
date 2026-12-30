@@ -10,6 +10,9 @@ import 'call_media.dart';
 enum CallPhase {
   idle,
 
+  /// Mình vừa bấm gọi, đang xin quyền và mở micro/camera.
+  opening,
+
   /// Mình gọi, bên kia đang đổ chuông.
   ringing,
 
@@ -20,10 +23,35 @@ enum CallPhase {
   reconnecting,
 }
 
+/// Thông báo của cuộc gọi, hiện ở góc màn hình.
+class CallNotice {
+  final String text;
+
+  /// Lỗi thiết bị: giữ lại tới khi người dùng đóng để kịp đọc hướng dẫn.
+  final bool sticky;
+
+  /// Không có camera nhưng vẫn gọi thoại được.
+  final bool offerVoice;
+
+  /// Chỉ báo tin, không phải lỗi hay cuộc gọi kết thúc.
+  final bool info;
+
+  const CallNotice(
+    this.text, {
+    this.sticky = false,
+    this.offerVoice = false,
+    this.info = false,
+  });
+
+  @override
+  String toString() => text;
+}
+
 /// Điều khiển một cuộc gọi thoại/video giữa hai người trong phòng.
 class CallController extends ChangeNotifier {
   static const ringTimeout = Duration(seconds: 30);
-  static const reconnectTimeout = Duration(seconds: 30);
+  static const connectTimeout = Duration(seconds: 30);
+  static const reconnectTimeout = Duration(seconds: 15);
 
   final RoomController room;
   final CallMedia Function() createMedia;
@@ -40,21 +68,32 @@ class CallController extends ChangeNotifier {
   bool peerCamOn = true;
   bool weakNetwork = false;
 
-  /// Các bàn cờ đang hiển thị, để khung video tránh ra. Lúc chuyển màn hình
-  /// có thể tạm thời có hai bàn.
-  final boardKeys = <GlobalKey>[];
+  /// Số giây còn lại trước khi cuộc gọi đang đổ chuông tự hủy.
+  int ringLeft = 0;
+
+  /// Đã mất kết nối bao nhiêu giây.
+  int reconnectSeconds = 0;
+
+  /// Các vùng khung cuộc gọi không được che (bàn cờ, đồng hồ) của từng màn
+  /// hình. Lúc chuyển màn hình có thể tạm thời có hai màn.
+  final avoidAreas = <List<GlobalKey>>[];
 
   CallMedia? _media;
   Timer? _ringTimer;
   Timer? _statsTimer;
+  Timer? _connectTimer;
   Timer? _reconnectTimer;
   Timer? _restartTimer;
   int _session = 0;
+  int _goodSamples = 0;
+
+  /// Tăng mỗi lần đổi thoại/video, để lần đổi mới nhất thắng.
+  int _modeVersion = 0;
 
   /// Tín hiệu phải xử lý lần lượt, không chồng lên nhau.
   Future<void> _queue = Future.value();
 
-  final _notices = StreamController<String>.broadcast();
+  final _notices = StreamController<CallNotice>.broadcast();
   late final StreamSubscription<HubEvent> _subscription;
 
   CallController(this.room, {CallMedia Function()? createMedia})
@@ -65,18 +104,26 @@ class CallController extends ChangeNotifier {
     room.addListener(_onRoom);
   }
 
-  Stream<String> get notices => _notices.stream;
+  Stream<CallNotice> get notices => _notices.stream;
   CallMedia? get media => _media;
   bool get inCall => phase != CallPhase.idle && phase != CallPhase.incoming;
 
   String get statusText => switch (phase) {
     CallPhase.idle => '',
-    CallPhase.ringing => 'Đang đổ chuông...',
-    CallPhase.incoming => video ? 'Cuộc gọi video đến' : 'Cuộc gọi thoại đến',
-    CallPhase.connecting => 'Đang kết nối...',
+    CallPhase.opening => video ? 'Đang mở micro, camera…' : 'Đang mở micro…',
+    CallPhase.ringing => 'Đang đổ chuông…',
+    CallPhase.incoming => '$peer đang gọi ${video ? 'video' : 'thoại'}',
+    CallPhase.connecting => 'Đang kết nối…',
     CallPhase.connected => weakNetwork ? 'Mạng yếu' : 'Đang trong cuộc gọi',
-    CallPhase.reconnecting => 'Đang kết nối lại...',
+    CallPhase.reconnecting =>
+      'Đang kết nối lại… ${clockText(reconnectSeconds)}',
   };
+
+  static String clockText(int seconds) =>
+      '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
+      '${(seconds % 60).toString().padLeft(2, '0')}';
+
+  void _notify(String text) => _notices.add(CallNotice(text));
 
   void _onRoom() {
     // Người kia rời phòng hoặc mình đăng xuất thì cuộc gọi không còn ý nghĩa.
@@ -85,14 +132,17 @@ class CallController extends ChangeNotifier {
     }
   }
 
-  Future<void> _signal(String type, [Object? payload]) async {
+  /// Trả về false nếu tín hiệu không gửi được.
+  Future<bool> _signal(String type, [Object? payload]) async {
     try {
       await room.hub.invoke(HubMethod.sendCallSignal, [
         type,
         payload ?? <String, dynamic>{},
       ]);
+      return true;
     } on HubException {
       // Mất Hub: cuộc gọi vẫn chạy trực tiếp giữa hai máy.
+      return false;
     }
   }
 
@@ -100,7 +150,7 @@ class CallController extends ChangeNotifier {
     if (phase != CallPhase.idle) return;
     final opponent = room.room?.opponentOf(room.me);
     if (opponent == null) {
-      _notices.add('Chưa có ai trong phòng để gọi');
+      _notify('Chưa có ai trong phòng để gọi');
       return;
     }
     _reset();
@@ -109,16 +159,33 @@ class CallController extends ChangeNotifier {
     video = withVideo;
     camOn = withVideo;
     peerCamOn = withVideo;
-    phase = CallPhase.ringing;
+    phase = CallPhase.opening;
     notifyListeners();
 
     final session = _session;
     if (!await _openMedia() || session != _session) return;
-    await _signal('ring', {'video': withVideo});
-    if (session != _session) return;
-    _ringTimer = Timer(ringTimeout, () {
-      _signal('end');
+    phase = CallPhase.ringing;
+    _startRing(() {
+      _signal('end', {'reason': 'timeout'});
       _finish('$peer không trả lời');
+    });
+    notifyListeners();
+    final sent = await _signal('ring', {'video': withVideo});
+    if (!sent && session == _session) {
+      _finish('Không gọi được, vui lòng kiểm tra kết nối mạng');
+    }
+  }
+
+  void _startRing(void Function() onExpired) {
+    ringLeft = ringTimeout.inSeconds;
+    _ringTimer?.cancel();
+    _ringTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      ringLeft = ringTimeout.inSeconds - t.tick;
+      if (ringLeft > 0) {
+        notifyListeners();
+      } else {
+        onExpired();
+      }
     });
   }
 
@@ -134,7 +201,8 @@ class CallController extends ChangeNotifier {
     }
     if (session != _session) return;
     await _signal('accept');
-    _startReconnectTimer();
+    if (session != _session) return;
+    _startConnectTimer();
   }
 
   void reject() {
@@ -158,10 +226,33 @@ class CallController extends ChangeNotifier {
     media.onCandidate = (c) => _signal('ice', c);
     media.onLink = _onLink;
     try {
-      await media.open(video: video);
+      try {
+        await media.open(video: video);
+      } on MediaException catch (e) {
+        // Người nhận không có camera thì vẫn nghe máy, chỉ tắt hình của mình.
+        if (isCaller || !e.canVoice || session != _session) rethrow;
+        await media.open(video: false);
+        if (session != _session) return false;
+        camOn = false;
+        _notices.add(
+          CallNotice(
+            '${e.message} Bạn vẫn nghe và nói chuyện bình thường.',
+            sticky: true,
+          ),
+        );
+      }
       return true;
     } on MediaException catch (e) {
-      if (session == _session) _finish(e.message);
+      if (session == _session) {
+        _finish(null);
+        _notices.add(
+          CallNotice(
+            e.message,
+            sticky: true,
+            offerVoice: isCaller && e.canVoice,
+          ),
+        );
+      }
       return false;
     }
   }
@@ -186,9 +277,7 @@ class CallController extends ChangeNotifier {
       camOn = video;
       peerCamOn = video;
       phase = CallPhase.incoming;
-      _ringTimer = Timer(ringTimeout + const Duration(seconds: 5), () {
-        _finish('Cuộc gọi nhỡ từ $peer');
-      });
+      _startRing(() => _finish('Bạn không trả lời cuộc gọi của $peer'));
       notifyListeners();
       return;
     }
@@ -209,20 +298,26 @@ class CallController extends ChangeNotifier {
       case 'busy':
         _finish('$peer đang bận');
       case 'end':
-        _finish(
-          phase == CallPhase.incoming
-              ? 'Cuộc gọi nhỡ từ $peer'
-              : '$peer đã kết thúc cuộc gọi',
-        );
+        _finish(switch (payload['reason']) {
+          'timeout' => 'Bạn không trả lời cuộc gọi của $peer',
+          'lost' => lostMessage,
+          _ when phase == CallPhase.incoming => 'Cuộc gọi nhỡ từ $peer',
+          _ => '$peer đã kết thúc cuộc gọi',
+        });
       case 'media':
         peerMicOn = payload['mic'] == true;
         peerCamOn = payload['cam'] == true;
+        final version = (payload['modeVersion'] as num?)?.toInt() ?? 0;
+        if (version > _modeVersion) {
+          _modeVersion = version;
+          _applyPeerMode(payload['video'] == true);
+        }
         notifyListeners();
       case 'accept':
         if (phase != CallPhase.ringing) return;
         _ringTimer?.cancel();
         phase = CallPhase.connecting;
-        _startReconnectTimer();
+        _startConnectTimer();
         notifyListeners();
         _enqueue((media) async => _signal('sdp', await media.createOffer()));
       case 'sdp':
@@ -257,6 +352,7 @@ class CallController extends ChangeNotifier {
     if (!inCall) return;
     switch (link) {
       case MediaLink.connected:
+        _connectTimer?.cancel();
         _reconnectTimer?.cancel();
         _restartTimer?.cancel();
         phase = CallPhase.connected;
@@ -267,12 +363,12 @@ class CallController extends ChangeNotifier {
       case MediaLink.failed:
         if (phase == CallPhase.reconnecting) return;
         phase = CallPhase.reconnecting;
-        weakNetwork = false;
+        _connectTimer?.cancel();
         _statsTimer?.cancel();
         _startReconnectTimer();
         _requestRestart();
         _restartTimer = Timer.periodic(
-          const Duration(seconds: 6),
+          const Duration(seconds: 4),
           (_) => _requestRestart(),
         );
       case MediaLink.connecting:
@@ -288,25 +384,76 @@ class CallController extends ChangeNotifier {
     (media) async => _signal('sdp', await media.createOffer(restart: true)),
   );
 
-  void _startReconnectTimer() {
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(reconnectTimeout, () {
+  void _startConnectTimer() {
+    _connectTimer?.cancel();
+    _connectTimer = Timer(connectTimeout, () {
       _signal('end');
       _finish('Không kết nối được cuộc gọi');
+    });
+  }
+
+  static const lostMessage =
+      'Cuộc gọi đã kết thúc do mất kết nối. Ván cờ vẫn tiếp tục.';
+
+  void _startReconnectTimer() {
+    reconnectSeconds = 0;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      reconnectSeconds = t.tick;
+      if (reconnectSeconds < reconnectTimeout.inSeconds) {
+        notifyListeners();
+        return;
+      }
+      _signal('end', {'reason': 'lost'});
+      _finish(lostMessage);
     });
   }
 
   void _startStats() {
     _statsTimer?.cancel();
     _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
-      final weak = await _media?.isWeak() ?? false;
-      if (phase != CallPhase.connected || weak == weakNetwork) return;
-      weakNetwork = weak;
+      final media = _media;
+      final bool weak;
+      try {
+        weak = await media?.isWeak() ?? false;
+      } catch (_) {
+        return;
+      }
+      if (phase != CallPhase.connected || media != _media) return;
+      // Cần vài lần đo tốt liên tiếp mới bỏ cảnh báo, để khỏi nhấp nháy.
+      _goodSamples = weak ? 0 : _goodSamples + 1;
+      final next = weak || (weakNetwork && _goodSamples < 3);
+      if (next == weakNetwork) return;
+      weakNetwork = next;
       notifyListeners();
+      await media?.setLowQuality(next);
     });
   }
 
-  void _sendMediaState() => _signal('media', {'mic': micOn, 'cam': camOn});
+  void _sendMediaState() => _signal('media', {
+    'mic': micOn,
+    'cam': camOn,
+    'video': video,
+    'modeVersion': _modeVersion,
+  });
+
+  /// Bên kia đổi thoại/video thì bên này đổi theo. Không tự bật camera của
+  /// mình, người dùng tự bấm bật.
+  void _applyPeerMode(bool next) {
+    if (next == video) return;
+    video = next;
+    if (next) {
+      _notices.add(
+        CallNotice(
+          '$peer đã chuyển sang gọi video. Bấm Camera để bật hình của bạn.',
+          info: true,
+        ),
+      );
+    } else {
+      _notices.add(CallNotice('$peer đã chuyển sang gọi thoại', info: true));
+      if (camOn) unawaited(_setCamera(false));
+    }
+  }
 
   void toggleMic() {
     micOn = !micOn;
@@ -317,27 +464,29 @@ class CallController extends ChangeNotifier {
 
   Future<void> toggleCamera() => _setCamera(!camOn);
 
-  /// Chuyển giữa gọi thoại và gọi video.
-  Future<void> toggleVideoMode() async {
-    final next = !video;
-    await _setCamera(next);
-    if (camOn != next) return;
-    video = next;
-    notifyListeners();
-  }
+  /// Chuyển giữa gọi thoại và gọi video cho cả hai bên, không phải gọi lại.
+  Future<void> toggleVideoMode() => _setCamera(!video, mode: !video);
 
-  Future<void> _setCamera(bool on) async {
+  Future<void> _setCamera(bool on, {bool? mode}) async {
     final media = _media;
     if (media == null) return;
-    try {
-      await media.setCamera(on);
-    } on MediaException catch (e) {
-      _notices.add(e.message);
-      return;
+    if (on != camOn) {
+      try {
+        await media.setCamera(on);
+      } on MediaException catch (e) {
+        if (_media == media) {
+          _notices.add(CallNotice(e.message, sticky: true));
+        }
+        return;
+      }
+      if (_media != media) return;
+      camOn = on;
+      if (on && weakNetwork) unawaited(media.setLowQuality(true));
     }
-    if (_media != media) return;
-    camOn = on;
-    if (on) video = true;
+    if (mode != null && mode != video) {
+      video = mode;
+      _modeVersion++;
+    }
     _sendMediaState();
     notifyListeners();
   }
@@ -347,19 +496,27 @@ class CallController extends ChangeNotifier {
     micOn = true;
     peerMicOn = true;
     weakNetwork = false;
+    _goodSamples = 0;
+    _modeVersion = 0;
   }
 
   void _finish(String? notice) {
     if (phase == CallPhase.idle) return;
     _session++;
-    for (final t in [_ringTimer, _statsTimer, _reconnectTimer, _restartTimer]) {
+    for (final t in [
+      _ringTimer,
+      _statsTimer,
+      _connectTimer,
+      _reconnectTimer,
+      _restartTimer,
+    ]) {
       t?.cancel();
     }
     final media = _media;
     _media = null;
     phase = CallPhase.idle;
     notifyListeners();
-    if (notice != null) _notices.add(notice);
+    if (notice != null) _notify(notice);
     media?.close();
   }
 

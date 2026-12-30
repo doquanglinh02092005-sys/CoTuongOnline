@@ -52,6 +52,16 @@ class _OtpScreenState extends State<OtpScreen> {
   bool loading = false;
   String? errorText;
 
+  /// Mã đã hết hạn hoặc nhập sai quá số lần: khóa ô nhập, phải lấy mã mới.
+  bool codeDead = false;
+
+  /// Hạn của mã vừa gửi; null nếu không biết mã được gửi lúc nào.
+  DateTime? expiresAt;
+  int lifeLeft = 0;
+  Timer? lifeTimer;
+
+  static const needNewCode = 'Vui lòng bấm Gửi lại mã để nhận mã mới.';
+
   @override
   void initState() {
     super.initState();
@@ -61,15 +71,43 @@ class _OtpScreenState extends State<OtpScreen> {
       secondsLeft = 0;
     } else {
       startCountdown();
+      startLife();
     }
   }
 
   @override
   void dispose() {
     timer?.cancel();
+    lifeTimer?.cancel();
     code.dispose();
     focus.dispose();
     super.dispose();
+  }
+
+  /// Mã có hiệu lực 5 phút kể từ lúc gửi.
+  void startLife() {
+    final end = DateTime.now().add(const Duration(minutes: 5));
+    codeDead = false;
+    lifeLeft = 300;
+    expiresAt = end;
+    lifeTimer?.cancel();
+    lifeTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      final left = (end.difference(DateTime.now()).inMilliseconds / 1000)
+          .ceil();
+      setState(() => lifeLeft = left < 0 ? 0 : left);
+      if (left <= 0) lockCode('Mã đã hết hạn.');
+    });
+  }
+
+  void lockCode(String reason) {
+    lifeTimer?.cancel();
+    code.clear();
+    setState(() {
+      codeDead = true;
+      loading = false;
+      expiresAt = null;
+      errorText = '$reason $needNewCode';
+    });
   }
 
   void startCountdown([int seconds = resendSeconds]) {
@@ -86,11 +124,7 @@ class _OtpScreenState extends State<OtpScreen> {
   }
 
   Future<void> verify() async {
-    if (loading) return;
-    if (code.text.length < length) {
-      setState(() => errorText = 'Vui lòng nhập đủ 6 số');
-      return;
-    }
+    if (loading || codeDead || code.text.length < length) return;
     setState(() {
       loading = true;
       errorText = null;
@@ -106,6 +140,10 @@ class _OtpScreenState extends State<OtpScreen> {
       Navigator.pop(context);
     } on ApiException catch (e) {
       if (!mounted || leaveIfSettled(e)) return;
+      if (e.code == 'OTP_MAX_ATTEMPTS_EXCEEDED') {
+        return lockCode('Bạn đã nhập sai quá 5 lần.');
+      }
+      if (e.code == 'OTP_EXPIRED') return lockCode('Mã đã hết hạn.');
       code.clear();
       setState(() {
         loading = false;
@@ -140,6 +178,7 @@ class _OtpScreenState extends State<OtpScreen> {
     try {
       await api.resendOtp(widget.email);
       if (!mounted) return;
+      setState(startLife);
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Đã gửi lại mã OTP')));
     } on ApiException catch (e) {
@@ -208,7 +247,7 @@ class _OtpScreenState extends State<OtpScreen> {
                 controller: code,
                 focusNode: focus,
                 autofocus: true,
-                enabled: !loading,
+                enabled: !loading && !codeDead,
                 showCursor: false,
                 enableInteractiveSelection: true,
                 keyboardType: TextInputType.number,
@@ -264,13 +303,19 @@ class _OtpScreenState extends State<OtpScreen> {
                     const Text(
                       'Nhập mã OTP',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     Text(
                       'Mã gồm 6 số đã được gửi tới\n${maskEmail(widget.email)}',
                       textAlign: TextAlign.center,
-                      style: const TextStyle(color: AppTheme.muted, height: 1.5),
+                      style: const TextStyle(
+                        color: AppTheme.muted,
+                        height: 1.5,
+                      ),
                     ),
                     if (AppConfig.isDemo)
                       const Padding(
@@ -281,8 +326,18 @@ class _OtpScreenState extends State<OtpScreen> {
                           style: TextStyle(color: AppTheme.muted, fontSize: 12),
                         ),
                       ),
+                    if (expiresAt != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'Mã còn hiệu lực ${lifeLeft ~/ 60}:'
+                          '${'${lifeLeft % 60}'.padLeft(2, '0')}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
                     const SizedBox(height: 24),
-                    codeInput(),
+                    Opacity(opacity: codeDead ? 0.4 : 1, child: codeInput()),
                     if (errorText != null) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -295,9 +350,16 @@ class _OtpScreenState extends State<OtpScreen> {
                       ),
                     ],
                     const SizedBox(height: 24),
-                    ElevatedButton(
-                      onPressed: loading ? null : verify,
-                      child: Text(loading ? 'ĐANG XÁC THỰC...' : 'XÁC NHẬN'),
+                    // Đủ 6 số mới bấm được.
+                    ValueListenableBuilder(
+                      valueListenable: code,
+                      builder: (context, value, _) => ElevatedButton(
+                        onPressed:
+                            loading || codeDead || value.text.length < length
+                            ? null
+                            : verify,
+                        child: Text(loading ? 'ĐANG XÁC THỰC...' : 'XÁC NHẬN'),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextButton(

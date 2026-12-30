@@ -29,10 +29,13 @@ class _HomeScreenState extends State<HomeScreen> {
   String? get avatar => AppServices.instance.auth.user?.avatar;
 
   // Chuyển màn hình, chỉ mở được khi còn đăng nhập
-  void openPage(Widget page) {
+  void openPage(Widget page, [String? route]) {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => AuthGuard(builder: (_) => page)),
+      MaterialPageRoute(
+        settings: RouteSettings(name: route),
+        builder: (_) => AuthGuard(builder: (_) => page),
+      ),
     );
   }
 
@@ -50,7 +53,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Chơi với máy
   void playBot() {
-    openPage(BotSetupScreen(username: widget.username));
+    openPage(BotSetupScreen(username: widget.username), AppRoutes.bot);
   }
 
   // Chơi Online
@@ -97,13 +100,16 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 18),
 
                 GoldButton(
-                  title: 'Chơi với bạn',
-                  subtitle: 'Tạo hoặc nhập mã phòng',
+                  title: 'Phòng chơi',
+                  subtitle: 'Danh sách phòng, tạo phòng, nhập mã',
                   symbol: '帥',
                   onTap: () {
                     Navigator.pop(dialogContext);
 
-                    openPage(FriendRoomScreen(username: widget.username));
+                    openPage(
+                      FriendRoomScreen(username: widget.username),
+                      AppRoutes.rooms,
+                    );
                   },
                 ),
 
@@ -174,7 +180,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // Hồ sơ cá nhân
   void showProfile() {
-    openPage(const ProfileScreen());
+    openPage(const ProfileScreen(), AppRoutes.profile);
   }
 
   // Lịch sử thi đấu

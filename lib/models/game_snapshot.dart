@@ -14,13 +14,23 @@ class GameSnapshot {
   /// null khi ván còn đang chơi; 'red', 'black' hoặc 'draw' khi đã kết thúc.
   final String? result;
 
-  /// Lý do kết thúc: checkmate, timeout, resign, draw, left.
+  /// Lý do kết thúc: checkmate, stalemate, timeout, resign, draw, left,
+  /// disconnect.
   final String? reason;
 
   /// Tên người đang đề nghị hòa, null nếu không có.
   final String? drawOfferFrom;
 
+  /// Đề nghị hòa tự bị từ chối sau bao nhiêu mili giây.
+  final int drawOfferMs;
+
+  /// Số nước mỗi người còn phải đi trước khi được đề nghị hòa lại.
+  final Map<String, int> drawWaitMoves;
+
   final List<String> offline;
+
+  /// Thời gian chờ còn lại của người mất kết nối, quá thì bị xử thua.
+  final Map<String, int> waitMs;
 
   const GameSnapshot({
     required this.gameId,
@@ -33,10 +43,19 @@ class GameSnapshot {
     this.result,
     this.reason,
     this.drawOfferFrom,
+    this.drawOfferMs = 0,
+    this.drawWaitMoves = const {},
     this.offline = const [],
+    this.waitMs = const {},
   });
 
   bool get redTurn => moves.length.isEven;
+
+  static Map<String, int> _numbers(Object? json) => {
+    if (json is Map)
+      for (final MapEntry(:key, :value) in json.entries)
+        '$key': (value as num).toInt(),
+  };
 
   factory GameSnapshot.fromJson(Map<String, dynamic> json) => GameSnapshot(
     gameId: json['gameId'] as String,
@@ -49,6 +68,9 @@ class GameSnapshot {
     result: json['result'] as String?,
     reason: json['reason'] as String?,
     drawOfferFrom: json['drawOfferFrom'] as String?,
+    drawOfferMs: (json['drawOfferMs'] as num? ?? 0).toInt(),
+    drawWaitMoves: _numbers(json['drawWaitMoves']),
+    waitMs: _numbers(json['waitMs']),
     offline: [
       for (final u in json['offline'] as List? ?? const []) u as String,
     ],
@@ -65,6 +87,9 @@ class GameSnapshot {
     'result': result,
     'reason': reason,
     'drawOfferFrom': drawOfferFrom,
+    'drawOfferMs': drawOfferMs,
+    'drawWaitMoves': drawWaitMoves,
     'offline': offline,
+    'waitMs': waitMs,
   };
 }

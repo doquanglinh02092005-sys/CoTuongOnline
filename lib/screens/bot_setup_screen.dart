@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../game/bot_engine.dart';
@@ -20,11 +22,14 @@ class BotSetupScreen extends StatefulWidget {
 
 class _BotSetupScreenState extends State<BotSetupScreen> {
   BotLevel level = BotLevel.easy;
-  bool humanIsRed = true;
+
+  /// Quân của người chơi; null là ngẫu nhiên.
+  bool? humanIsRed = true;
   int minutes = 10;
 
   void start() {
-    final opponent = 'Máy (${level.label})';
+    final opponent = 'Máy · ${level.label}';
+    final red = humanIsRed ?? Random().nextBool();
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
@@ -36,7 +41,7 @@ class _BotSetupScreenState extends State<BotSetupScreen> {
             minutes: minutes,
             prefs: AppServices.instance.prefs,
             botLevel: level,
-            humanIsRed: humanIsRed,
+            humanIsRed: red,
             opponent: opponent,
             mode: 'Chơi với máy',
           ),
@@ -267,10 +272,14 @@ class _BotSetupScreenState extends State<BotSetupScreen> {
                       const SizedBox(height: 18),
                       ...BotLevel.values.map(levelTile),
                       const SizedBox(height: 8),
-                      const Text('Bạn cầm quân'),
+                      const Text('Phe của bạn'),
                       const SizedBox(height: 8),
                       chips(
-                        const [(true, 'Đỏ (đi trước)'), (false, 'Đen')],
+                        const [
+                          (true, 'Đỏ (đi trước)'),
+                          (false, 'Đen (máy đi trước)'),
+                          (null, 'Ngẫu nhiên'),
+                        ],
                         humanIsRed,
                         (v) => humanIsRed = v,
                       ),
@@ -278,7 +287,13 @@ class _BotSetupScreenState extends State<BotSetupScreen> {
                       const Text('Thời gian mỗi bên'),
                       const SizedBox(height: 8),
                       chips(
-                        const [(5, '5 phút'), (10, '10 phút'), (15, '15 phút')],
+                        const [
+                          (5, '5 phút'),
+                          (10, '10 phút'),
+                          (15, '15 phút'),
+                          (30, '30 phút'),
+                          (0, 'Không giới hạn'),
+                        ],
                         minutes,
                         (v) => minutes = v,
                       ),
@@ -286,6 +301,14 @@ class _BotSetupScreenState extends State<BotSetupScreen> {
                       ElevatedButton(
                         onPressed: start,
                         child: const Text('BẮT ĐẦU'),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton(
+                        onPressed: () => Navigator.maybePop(context),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                        ),
+                        child: const Text('Hủy'),
                       ),
                     ],
                   ),

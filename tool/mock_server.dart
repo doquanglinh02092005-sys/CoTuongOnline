@@ -119,12 +119,25 @@ class MockServer {
               password: field('password'),
               confirmPassword: field('confirmPassword'),
               acceptedTerms: body['acceptedTerms'] == true,
+              phone: body['phone'] as String? ?? '',
+              birthDate: DateTime.tryParse(body['birthDate'] as String? ?? ''),
+              gender: body['gender'] as String?,
               avatar: body['avatar'] as String?,
             ),
           );
         case '/api/auth/activate':
           demo.verifyOtp(field('email'), field('code'));
-        case '/api/auth/resend-otp' || '/api/auth/logout':
+        case '/api/auth/resend-otp':
+          demo.sendOtp(field('email'));
+        case '/api/auth/forgot-password':
+          demo.sendOtp(field('email'), reset: true);
+        case '/api/auth/reset-password':
+          demo.resetPassword(
+            field('email'),
+            field('otp'),
+            field('newPassword'),
+          );
+        case '/api/auth/logout':
           break;
         case '/api/auth/login':
           result = demo.login(field('username'), field('password')).toJson();

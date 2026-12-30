@@ -1,13 +1,16 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
 import '../game/game_controller.dart';
+import '../services/active_game.dart';
 import '../services/app_services.dart';
 import '../services/realtime_hub.dart';
 import '../services/room_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/call_buttons.dart';
+import '../widgets/call_overlay.dart';
 import '../widgets/chat_panel.dart';
 import '../widgets/captured_pieces.dart';
 import '../widgets/chess_board.dart';
@@ -49,10 +52,26 @@ class ChessScreen extends StatefulWidget {
 class _ChessScreenState extends State<ChessScreen> {
   late final GameController game;
   final boardKey = GlobalKey();
+  final topPlayerKey = GlobalKey();
+  final bottomPlayerKey = GlobalKey();
+  final drawOfferKey = GlobalKey();
+
+  /// Khung cuộc gọi không được che các vùng này.
+  late final avoidAreas = [
+    boardKey,
+    topPlayerKey,
+    bottomPlayerKey,
+    drawOfferKey,
+  ];
 
   bool wasOver = false;
   bool lowTimeWarned = false;
   int seenMessages = 0;
+
+  /// Vừa nối lại được, báo trong 2 giây.
+  bool justReconnected = false;
+  bool wasReady = true;
+  Timer? reconnectedTimer;
 
   OnlineGameController? get online {
     final g = game;
@@ -73,15 +92,11 @@ class _ChessScreenState extends State<ChessScreen> {
       widget.room == null ||
       widget.room!.hub.status.value == HubStatus.connected;
 
-  /// Tin chưa đọc của đối thủ, không tính tin của mình và tin đã thu hồi.
-  int get unread {
-    final room = widget.room;
-    if (room == null) return 0;
-    return room.messages
-        .skip(seenMessages)
-        .where((m) => m.sender != room.me && !m.recalled)
-        .length;
-  }
+  bool get syncing => widget.room?.syncing ?? false;
+
+  bool get allowChat => widget.room?.room?.options.allowTextChat ?? false;
+
+  int get unread => widget.room?.unreadAfter(seenMessages) ?? 0;
 
   @override
   void initState() {
@@ -98,12 +113,20 @@ class _ChessScreenState extends State<ChessScreen> {
               );
     seenMessages = room?.messages.length ?? 0;
     game.addListener(onGame);
-    AppServices.instance.call.boardKeys.add(boardKey);
+    room?.addListener(onRoom);
+    wasReady = connected && !syncing;
+    // Ván đã kết thúc trong lúc mình rời đi thì hiện kết quả ngay.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) onGame();
+    });
+    AppServices.instance.call.avoidAreas.add(avoidAreas);
   }
 
   @override
   void dispose() {
-    AppServices.instance.call.boardKeys.remove(boardKey);
+    AppServices.instance.call.avoidAreas.remove(avoidAreas);
+    reconnectedTimer?.cancel();
+    widget.room?.removeListener(onRoom);
     game.removeListener(onGame);
     game.dispose();
     super.dispose();
@@ -113,6 +136,19 @@ class _ChessScreenState extends State<ChessScreen> {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  void onRoom() {
+    final ready = connected && !syncing;
+    if (ready && !wasReady) {
+      reconnectedTimer?.cancel();
+      setState(() => justReconnected = true);
+      reconnectedTimer = Timer(
+        const Duration(seconds: 2),
+        () => setState(() => justReconnected = false),
+      );
+    }
+    wasReady = ready;
   }
 
   void onGame() {
@@ -138,7 +174,7 @@ class _ChessScreenState extends State<ChessScreen> {
 
     // Cảnh báo một lần khi đồng hồ của mình sắp hết.
     final side = game.mySide ?? game.redTurn;
-    final low = !game.isOver && game.msOf(side) <= GameController.lowTimeMs;
+    final low = !game.isOver && game.isLow(side);
     if (low && !lowTimeWarned && game.redTurn == side) {
       lowTimeWarned = true;
       showMessage('Sắp hết giờ! Còn dưới 30 giây.');
@@ -149,7 +185,12 @@ class _ChessScreenState extends State<ChessScreen> {
 
   // ---------------------------------------------------------------- Hộp thoại
 
-  Future<bool> confirm(String title, String content, String action) async {
+  Future<bool> confirm(
+    String title,
+    String content,
+    String action, {
+    bool danger = false,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -162,6 +203,7 @@ class _ChessScreenState extends State<ChessScreen> {
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(dialogContext, true),
+            style: danger ? dangerStyle : null,
             child: Text(action),
           ),
         ],
@@ -173,6 +215,7 @@ class _ChessScreenState extends State<ChessScreen> {
   // Thông báo kết quả ván đấu
   Future<void> showResult() async {
     final result = game.result!;
+    if (widget.room != null) ActiveGame.clear(AppServices.instance.prefs);
     final side = game.mySide;
     final (title, color) = result.redWon == null
         ? ('HÒA CỜ', AppTheme.gold)
@@ -213,9 +256,10 @@ class _ChessScreenState extends State<ChessScreen> {
 
   Future<void> resign() async {
     if (await confirm(
+      'Bạn chắc chắn muốn đầu hàng?',
+      'Ván sẽ kết thúc và bạn bị tính thua.',
       'Đầu hàng',
-      'Bạn sẽ bị xử thua ván này. Bạn chắc chắn muốn đầu hàng?',
-      'Đầu hàng',
+      danger: true,
     )) {
       game.resign();
     }
@@ -293,9 +337,10 @@ class _ChessScreenState extends State<ChessScreen> {
       if (game.isOver) {
         Navigator.pop(context);
       } else if (await confirm(
-        'Thoát trận',
-        'Ván chưa kết thúc. Nếu thoát, bạn sẽ bị xử thua và rời phòng.',
-        'Thoát',
+        'Rời phòng khi đang đấu?',
+        'Rời phòng lúc này được tính là đầu hàng và bạn bị tính thua.',
+        'Rời phòng',
+        danger: true,
       )) {
         await room.leaveRoom();
       }
@@ -344,11 +389,12 @@ class _ChessScreenState extends State<ChessScreen> {
   Widget clock(bool red) {
     final ms = game.msOf(red);
     final running = !game.isOver && game.redTurn == red;
-    final low = ms <= GameController.lowTimeMs;
+    final low = game.isLow(red);
     final seconds = (ms / 1000).ceil();
-    final text =
-        '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
-        '${(seconds % 60).toString().padLeft(2, '0')}';
+    final text = game.unlimited
+        ? 'Không giới hạn'
+        : '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
+              '${(seconds % 60).toString().padLeft(2, '0')}';
     // Nhấp nháy theo giây khi sắp hết giờ.
     final blink = running && low && seconds.isOdd;
 
@@ -370,14 +416,28 @@ class _ChessScreenState extends State<ChessScreen> {
               : const Color(0xFF67513D),
         ),
       ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 17,
-          fontWeight: FontWeight.bold,
-          fontFeatures: const [FontFeature.tabularFigures()],
-          color: running || low ? Colors.white : AppTheme.muted,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (low) ...[
+            const Icon(
+              Icons.warning_amber_rounded,
+              size: 17,
+              color: Colors.orangeAccent,
+              semanticLabel: 'Sắp hết giờ',
+            ),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: game.unlimited ? 12 : 17,
+              fontWeight: FontWeight.bold,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: running || low ? Colors.white : AppTheme.muted,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -395,10 +455,11 @@ class _ChessScreenState extends State<ChessScreen> {
     final status = offline
         ? 'Mất kết nối, đang chờ...'
         : thinking
-        ? 'Máy đang suy nghĩ...'
-        : '${isRed ? "Quân đỏ" : "Quân đen"}${active ? " · Đến lượt đi" : ""}';
+        ? 'Máy đang suy nghĩ…'
+        : '${isRed ? "Quân đỏ" : "Quân đen"}${active ? " · Đang đi" : ""}';
 
     return Container(
+      key: isBottom ? bottomPlayerKey : topPlayerKey,
       padding: const EdgeInsets.all(9),
       decoration: BoxDecoration(
         color: AppTheme.surface,
@@ -497,7 +558,7 @@ class _ChessScreenState extends State<ChessScreen> {
         alignment: Alignment.center,
         children: [
           ChessBoard(
-            pieces: game.pieces,
+            pieces: game.shownPieces,
             selectedIndex: selected == null
                 ? null
                 : game.pieces.indexWhere(
@@ -509,7 +570,47 @@ class _ChessScreenState extends State<ChessScreen> {
             checkedSide: game.checkedSide,
             flipped: !bottomIsRed,
             enabled: game.canMove && connected,
+            movable: game.redTurn,
             onSquareTap: game.tapSquare,
+          ),
+          if (game.botThinking)
+            const BoardNote('Máy đang suy nghĩ…')
+          else if (syncing)
+            const BoardNote('Đang tải lại ván đấu…'),
+        ],
+      ),
+    );
+  }
+
+  static final dangerStyle = ElevatedButton.styleFrom(
+    backgroundColor: const Color(0xFFB3392C),
+    foregroundColor: Colors.white,
+  );
+
+  /// Dải chữ trên đầu bàn cờ: đang đến lượt ai, hoặc "Chiếu tướng!".
+  Widget turnStrip() {
+    final mine = game.mySide;
+    final myTurn = mine == null || game.redTurn == mine;
+    final text = game.isOver
+        ? 'Ván đã kết thúc'
+        : mine == null
+        ? 'Đến lượt quân ${game.redTurn ? "đỏ" : "đen"}'
+        : myTurn
+        ? 'Đến lượt bạn'
+        : 'Đến lượt đối thủ';
+    return SizedBox(
+      height: 28,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Center(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: myTurn && !game.isOver ? AppTheme.gold : AppTheme.muted,
+              ),
+            ),
           ),
           if (game.checkedSide != null && !game.isOver)
             // Khóa theo số nước để mỗi lần chiếu hiệu ứng chạy lại.
@@ -519,48 +620,96 @@ class _ChessScreenState extends State<ChessScreen> {
     );
   }
 
-  Widget statusBanner(String text, Color color, IconData icon) {
+  Widget statusBanner(
+    String text,
+    Color color,
+    Color background, {
+    Widget? leading,
+    Widget? action,
+  }) {
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFF4A2320),
+        color: background,
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: color),
       ),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: color),
-          const SizedBox(width: 8),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 13))),
+          if (leading != null) ...[leading, const SizedBox(width: 8)],
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: color,
+              ),
+            ),
+          ),
+          ?action,
         ],
       ),
     );
   }
 
+  static String secondsText(int seconds) =>
+      '${(seconds ~/ 60).toString().padLeft(2, '0')}:'
+      '${(seconds % 60).toString().padLeft(2, '0')}';
+
   // Trạng thái mạng trong ván
   List<Widget> networkBanners() {
+    const yellow = Color(0xFFF2C14E);
+    const yellowBack = Color(0xFF423417);
+    final hub = widget.room?.hub;
+    if (hub != null && hub.status.value == HubStatus.failed) {
+      return [
+        statusBanner(
+          'Không thể kết nối tới máy chủ.',
+          Colors.white,
+          const Color(0xFF4A2320),
+          action: ElevatedButton(
+            onPressed: hub.retry,
+            style: ElevatedButton.styleFrom(minimumSize: const Size(0, 36)),
+            child: const Text('Thử lại'),
+          ),
+        ),
+      ];
+    }
     if (!connected) {
       return [
         statusBanner(
-          'Mất kết nối. Đang kết nối lại...',
-          AppTheme.danger,
-          Icons.wifi_off,
+          'Đang kết nối lại…',
+          yellow,
+          yellowBack,
+          leading: const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2, color: yellow),
+          ),
         ),
       ];
     }
     final o = online;
-    if (o != null && o.opponentOffline && !o.isOver) {
-      return [
+    return [
+      if (justReconnected)
         statusBanner(
-          '${o.opponent} bị mất mạng. Đồng hồ vẫn tiếp tục chạy.',
-          Colors.orangeAccent,
-          Icons.signal_wifi_statusbar_connected_no_internet_4,
+          'Đã kết nối lại',
+          AppTheme.success,
+          const Color(0xFF203A2A),
+          leading: const Icon(Icons.wifi, size: 18, color: AppTheme.success),
         ),
-      ];
-    }
-    return const [];
+      if (o != null && o.opponentOffline && !o.isOver)
+        statusBanner(
+          '${o.opponent} mất kết nối. '
+          'Chờ thêm ${secondsText(o.opponentWaitSeconds)}, '
+          'quá thời gian thì đối thủ bị xử thua.',
+          yellow,
+          yellowBack,
+        ),
+    ];
   }
 
   Widget infoPanel() {
@@ -588,8 +737,8 @@ class _ChessScreenState extends State<ChessScreen> {
             const SizedBox(height: 8),
             Text(
               game.redTurn == mine
-                  ? 'Đến lượt bạn'
-                  : 'Chờ ${vsBot ? "máy" : "đối thủ"} đi, bàn cờ đang khóa',
+                  ? 'Bạn có thể kéo hoặc bấm để đi quân'
+                  : 'Bàn cờ khóa trong lượt của ${vsBot ? "máy" : "đối thủ"}',
               style: const TextStyle(color: AppTheme.muted, fontSize: 13),
             ),
           ],
@@ -685,51 +834,43 @@ class _ChessScreenState extends State<ChessScreen> {
   List<Widget> actions() {
     final o = online;
     if (o != null) {
-      if (o.isOver) {
-        return [
+      final waitMoves = o.drawWaitMoves;
+      final blocked = o.isOver || !connected || syncing;
+      return [
+        if (o.isOver) ...[
           ElevatedButton.icon(
             onPressed: () => Navigator.pop(context),
             icon: const Icon(Icons.meeting_room_outlined),
             label: const Text('Về phòng chờ'),
           ),
-        ];
-      }
-      return [
-        pair(
-          outlined(
-            o.drawOfferedByMe ? 'Đã đề nghị' : 'Xin hòa',
-            Icons.handshake_outlined,
-            connected && !o.drawOfferedByMe && !o.drawOfferedByOpponent
-                ? offerDraw
-                : null,
-          ),
-          outlined(
-            'Đầu hàng',
-            Icons.flag_outlined,
-            connected ? resign : null,
-            color: AppTheme.danger,
-          ),
+          const SizedBox(height: 10),
+        ],
+        outlined(
+          o.drawOfferedByMe ? 'Đang chờ đối thủ…' : 'Đề nghị hòa',
+          Icons.handshake_outlined,
+          blocked ||
+                  waitMoves > 0 ||
+                  o.drawOfferedByMe ||
+                  o.drawOfferedByOpponent
+              ? null
+              : offerDraw,
         ),
+        if (waitMoves > 0 && !o.drawOfferedByMe && !o.isOver)
+          note('Đi thêm $waitMoves nước nữa mới đề nghị lại được'),
+        const SizedBox(height: 10),
+        ...resignButton(blocked: blocked),
+        if (!o.isOver) ...[
+          const SizedBox(height: 10),
+          outlined('Rời phòng', Icons.exit_to_app, exitGame),
+        ],
       ];
     }
 
     return [
       if (vsBot) ...[
-        pair(
-          outlined('Đi lại', Icons.undo, game.canUndo ? game.undo : null),
-          outlined(
-            'Gợi ý',
-            Icons.lightbulb_outline,
-            game.canHint ? game.requestHint : null,
-          ),
-        ),
+        ...assistButtons(local!),
         const SizedBox(height: 10),
-        outlined(
-          'Đầu hàng',
-          Icons.flag_outlined,
-          game.isOver ? null : resign,
-          color: AppTheme.danger,
-        ),
+        ...resignButton(blocked: game.isOver),
       ] else
         outlined('Hoàn tác', Icons.undo, game.canUndo ? game.undo : null),
       const SizedBox(height: 10),
@@ -754,6 +895,55 @@ class _ChessScreenState extends State<ChessScreen> {
     ];
   }
 
+  Widget note(String text) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Text(
+      text,
+      textAlign: TextAlign.center,
+      style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+    ),
+  );
+
+  List<Widget> resignButton({required bool blocked}) => [
+    ElevatedButton.icon(
+      onPressed: blocked ? null : resign,
+      style: dangerStyle,
+      icon: const Icon(Icons.flag_outlined, size: 19),
+      label: const Text('Đầu hàng'),
+    ),
+    if (game.isOver) note('Ván đã kết thúc'),
+  ];
+
+  // Đi lại và gợi ý khi đấu với máy, kèm số lần còn lại và lý do nếu bị khóa
+  List<Widget> assistButtons(LocalGameController bot) {
+    String label(String name, int? left) =>
+        '$name · ${left == null ? 'không giới hạn' : 'còn $left/${bot.botLevel!.assists}'}';
+    final locked = bot.botLevel!.assists == 0;
+    final reason = [
+      if (locked)
+        'Mức ${bot.botLevel!.label} không có đi lại và gợi ý'
+      else ...[
+        if (bot.undosLeft == 0) 'Đã hết lượt đi lại',
+        if (bot.hintsLeft == 0) 'Đã hết lượt gợi ý',
+      ],
+    ].join(' · ');
+
+    return [
+      outlined(
+        locked ? 'Đi lại' : label('Đi lại', bot.undosLeft),
+        Icons.undo,
+        bot.canUndo ? bot.undo : null,
+      ),
+      const SizedBox(height: 10),
+      outlined(
+        locked ? 'Gợi ý' : label('Gợi ý', bot.hintsLeft),
+        Icons.lightbulb_outline,
+        bot.canHint ? bot.requestHint : null,
+      ),
+      if (reason.isNotEmpty) note(reason),
+    ];
+  }
+
   // Bảng chức năng bên cạnh bàn cờ
   Widget sidePanel({required bool withChat}) {
     return Column(
@@ -761,76 +951,74 @@ class _ChessScreenState extends State<ChessScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ...actions(),
+        if (withChat && allowChat) ...[
+          const SizedBox(height: 12),
+          ChatCard(room: widget.room!, height: 330),
+        ],
         const SizedBox(height: 12),
         capturedPanel(),
         const SizedBox(height: 12),
         infoPanel(),
-        if (withChat) ...[
-          const SizedBox(height: 12),
-          panel(
-            'Trò chuyện',
-            SizedBox(height: 300, child: ChatPanel(room: widget.room!)),
-          ),
-        ],
         const SizedBox(height: 12),
         historyPanel(),
       ],
     );
   }
 
-  // Popup đề nghị hòa cho đối thủ
-  Widget drawOfferPopup() {
-    return Positioned.fill(
-      child: ColoredBox(
-        color: Colors.black45,
-        child: Center(
-          child: Container(
-            width: 300,
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              color: AppTheme.surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: AppTheme.gold),
+  /// Popup trả lời đề nghị hòa; nằm ngoài bàn cờ và đồng hồ.
+  Widget? drawOffer() {
+    final o = online;
+    if (o == null || !o.drawOfferedByOpponent || o.isOver) return null;
+    return Container(
+      key: drawOfferKey,
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.gold, width: 2),
+        boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 12)],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '${o.opponent} đề nghị hòa',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Tự từ chối sau ${secondsText(o.drawOfferSeconds)}',
+            style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+          ),
+          const SizedBox(height: 10),
+          pair(
+            OutlinedButton(
+              onPressed: connected ? () => o.answerDraw(false) : null,
+              child: const Text('Từ chối'),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.handshake, size: 42, color: AppTheme.gold),
-                const SizedBox(height: 10),
-                const Text(
-                  'Đề nghị hòa',
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  '${online!.opponent} muốn hòa ván này.',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: AppTheme.muted),
-                ),
-                const SizedBox(height: 18),
-                pair(
-                  outlined(
-                    'Từ chối',
-                    Icons.close,
-                    () => online!.answerDraw(false),
-                    color: AppTheme.danger,
-                  ),
-                  ElevatedButton(
-                    onPressed: () => online!.answerDraw(true),
-                    child: const Text('Chấp nhận'),
-                  ),
-                ),
-              ],
+            ElevatedButton(
+              onPressed: connected ? () => o.answerDraw(true) : null,
+              style: ElevatedButton.styleFrom(minimumSize: const Size(0, 40)),
+              child: const Text('Chấp nhận'),
             ),
           ),
-        ),
+        ],
       ),
     );
   }
 
   Widget layout(BoxConstraints constraints) {
-    final width = constraints.maxWidth;
-    final height = constraints.maxHeight;
+    // Màn hình rộng: chừa sẵn cột bên phải cho khung cuộc gọi, để lúc gọi
+    // khung không đè lên bàn cờ hay bảng chức năng.
+    final callColumn =
+        widget.room != null && constraints.maxWidth >= CallOverlay.wideScreen
+        ? CallOverlay.columnWidth
+        : 0.0;
+    final width = constraints.maxWidth - callColumn;
+    final offer = drawOffer();
+    var height = constraints.maxHeight;
     final top = playerInfo(!bottomIsRed);
     final bottom = playerInfo(bottomIsRed);
     final isOnline = widget.room != null;
@@ -853,7 +1041,9 @@ class _ChessScreenState extends State<ChessScreen> {
                 padding: const EdgeInsets.all(8),
                 child: Column(
                   children: [
+                    if (offer != null) ...[offer, const SizedBox(height: 8)],
                     ...networkBanners(),
+                    turnStrip(),
                     top,
                     const SizedBox(height: 8),
                     bottom,
@@ -869,10 +1059,16 @@ class _ChessScreenState extends State<ChessScreen> {
     }
 
     final desktop = width >= 850;
+    // Màn hình hẹp: popup hòa nằm dưới cùng, bàn cờ thu lại nhường chỗ.
+    final offerBelow = desktop ? null : offer;
+    if (offerBelow != null) height -= 136;
+    // Bàn cờ thu lại nhường chỗ cho thông báo mạng, để vẫn thấy cả hai đồng hồ.
+    final banners = networkBanners();
+    height -= 60 * banners.length;
     final boardWidth = math.min(
       560.0,
       math.min(
-        math.max(240.0, (height - 175) * 0.9),
+        math.max(240.0, (height - 203) * 0.9),
         width - (desktop ? 380 : 32),
       ),
     );
@@ -880,9 +1076,9 @@ class _ChessScreenState extends State<ChessScreen> {
       width: boardWidth,
       child: Column(
         children: [
-          ...networkBanners(),
+          ...banners,
           top,
-          const SizedBox(height: 8),
+          turnStrip(),
           board(),
           const SizedBox(height: 8),
           bottom,
@@ -890,8 +1086,8 @@ class _ChessScreenState extends State<ChessScreen> {
       ),
     );
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+    final page = SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(16, 16, 16 + callColumn, 16),
       child: Center(
         child: desktop
             ? Row(
@@ -900,7 +1096,18 @@ class _ChessScreenState extends State<ChessScreen> {
                 children: [
                   main,
                   const SizedBox(width: 24),
-                  SizedBox(width: 300, child: sidePanel(withChat: isOnline)),
+                  SizedBox(
+                    width: 300,
+                    child: Column(
+                      children: [
+                        if (offer != null) ...[
+                          offer,
+                          const SizedBox(height: 12),
+                        ],
+                        sidePanel(withChat: isOnline),
+                      ],
+                    ),
+                  ),
                 ],
               )
             : Column(
@@ -915,6 +1122,13 @@ class _ChessScreenState extends State<ChessScreen> {
               ),
       ),
     );
+    if (offerBelow == null) return page;
+    return Column(
+      children: [
+        Expanded(child: page),
+        Padding(padding: const EdgeInsets.all(8), child: offerBelow),
+      ],
+    );
   }
 
   // Giao diện toàn bộ màn hình
@@ -923,8 +1137,6 @@ class _ChessScreenState extends State<ChessScreen> {
     final room = widget.room;
     final size = MediaQuery.sizeOf(context);
     final chatInPanel = size.width >= 850 && size.height >= 536;
-    // Khung chat luôn hiện bên cạnh bàn cờ thì coi như đã đọc.
-    if (chatInPanel) seenMessages = room?.messages.length ?? 0;
 
     return PopScope(
       canPop: false,
@@ -942,11 +1154,12 @@ class _ChessScreenState extends State<ChessScreen> {
             title: Text(widget.mode),
             actions: [
               if (room != null) ...[
-                CallButtons(
-                  call: AppServices.instance.call,
-                  enabled: connected && (room.room?.isFull ?? false),
-                ),
-                if (!chatInPanel)
+                if (room.room?.options.allowVideoChat ?? true)
+                  CallButtons(
+                    call: AppServices.instance.call,
+                    enabled: connected && (room.room?.isFull ?? false),
+                  ),
+                if (!chatInPanel && allowChat)
                   IconButton(
                     onPressed: openChat,
                     tooltip: 'Trò chuyện',
@@ -961,15 +1174,8 @@ class _ChessScreenState extends State<ChessScreen> {
             ],
           ),
           body: GameBackground(
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) => layout(constraints),
-                  ),
-                ),
-                if (online?.drawOfferedByOpponent ?? false) drawOfferPopup(),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) => layout(constraints),
             ),
           ),
         ),
@@ -978,7 +1184,7 @@ class _ChessScreenState extends State<ChessScreen> {
   }
 }
 
-/// Chữ "CHIẾU TƯỚNG!" phóng to rồi mờ dần mỗi khi có nước chiếu.
+/// Chữ "Chiếu tướng!" hiện khoảng 2 giây trên đầu bàn cờ mỗi khi có chiếu.
 class CheckBanner extends StatelessWidget {
   const CheckBanner({super.key});
 
@@ -987,27 +1193,58 @@ class CheckBanner extends StatelessWidget {
     return IgnorePointer(
       child: TweenAnimationBuilder<double>(
         tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 1500),
-        builder: (context, t, child) => Opacity(
-          opacity: t < 0.7 ? 1 : (1 - t) / 0.3,
-          child: Transform.scale(
-            scale: 0.6 + 0.4 * Curves.elasticOut.transform(math.min(1, t * 2)),
-            child: child,
-          ),
-        ),
+        duration: const Duration(milliseconds: 2200),
+        builder: (context, t, child) =>
+            Opacity(opacity: t < 0.9 ? 1 : (1 - t) / 0.1, child: child),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
+          alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: const Color(0xE69E241C),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: AppTheme.gold, width: 2),
+            color: const Color(0xFFB3392C),
+            borderRadius: BorderRadius.circular(8),
           ),
           child: const Text(
-            'CHIẾU TƯỚNG!',
+            'Chiếu tướng!',
             style: TextStyle(
-              fontSize: 24,
+              fontSize: 16,
               fontWeight: FontWeight.bold,
-              color: Color(0xFFFFE4A5),
+              color: Colors.white,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Phủ mờ bàn cờ đang khóa kèm một dòng chữ ở giữa.
+class BoardNote extends StatelessWidget {
+  final String text;
+
+  const BoardNote(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Container(
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: const Color(0x66F5E6C8),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              text,
+              style: const TextStyle(
+                color: Color(0xFF22303C),
+                fontSize: 15,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
         ),

@@ -1,6 +1,14 @@
 import 'package:flutter/foundation.dart';
 
-enum HubStatus { disconnected, connecting, connected, reconnecting }
+enum HubStatus {
+  disconnected,
+  connecting,
+  connected,
+  reconnecting,
+
+  /// Thử nhiều lần không được; vẫn tự thử tiếp, người dùng có thể bấm Thử lại.
+  failed,
+}
 
 class HubEvent {
   final String name;
@@ -25,6 +33,9 @@ abstract interface class RealtimeHub {
 
   Future<void> connect();
   Future<void> disconnect();
+
+  /// Thử nối lại ngay, không chờ lần tự thử tiếp theo.
+  Future<void> retry();
 
   /// Gọi hàm trên Hub. Ném [HubException] nếu máy chủ từ chối.
   Future<Object?> invoke(String method, [List<Object?> args = const []]);

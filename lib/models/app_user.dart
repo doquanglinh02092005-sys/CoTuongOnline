@@ -1,6 +1,8 @@
 /// Ngày không kèm giờ, dạng yyyy-MM-dd, để không bị lệch ngày theo múi giờ.
 String? dateToJson(DateTime? date) => date?.toIso8601String().substring(0, 10);
 
+bool isAvatarUrl(String? avatar) => avatar?.startsWith('http') ?? false;
+
 class AppUser {
   final String username;
   final String fullName;
@@ -11,7 +13,7 @@ class AppUser {
   /// 'male', 'female', 'other' hoặc null nếu chưa chọn.
   final String? gender;
 
-  /// Ảnh đại diện dạng base64, null nếu dùng ảnh mặc định.
+  /// Ảnh đại diện: base64 hoặc địa chỉ http, null nếu dùng ảnh mặc định.
   final String? avatar;
 
   const AppUser({

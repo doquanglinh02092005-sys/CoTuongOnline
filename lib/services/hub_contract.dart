@@ -7,11 +7,14 @@ abstract final class HubMethod {
   /// () -> {room, messages, game}; gọi sau mỗi lần kết nối hoặc kết nối lại.
   static const getState = 'GetState';
 
-  /// (minutes) -> Room
+  /// (RoomOptions kèm password) -> Room
   static const createRoom = 'CreateRoom';
 
-  /// (code) -> Room
+  /// (code, password) -> Room; password rỗng nếu là phòng công khai.
   static const joinRoom = 'JoinRoom';
+
+  /// () -> danh sách RoomSummary
+  static const listRooms = 'ListRooms';
   static const leaveRoom = 'LeaveRoom';
 
   /// (ready)
@@ -55,6 +58,12 @@ abstract final class HubEventName {
   /// {username, accepted}
   static const inviteAnswered = 'InviteAnswered';
 
+  /// {id, username}: người được mời không trả lời kịp, gửi cho cả hai bên.
+  static const inviteExpired = 'InviteExpired';
+
+  /// {code}
+  static const roomClosed = 'RoomClosed';
+
   /// ChatMessage
   static const messageReceived = 'MessageReceived';
 
@@ -67,7 +76,7 @@ abstract final class HubEventName {
   /// GameSnapshot, gửi sau mỗi nước đi hoặc khi trạng thái ván thay đổi.
   static const gameUpdated = 'GameUpdated';
 
-  /// {username}
+  /// {username}: từ chối, hết 30 giây hoặc đi nước khác thay vì trả lời.
   static const drawDeclined = 'DrawDeclined';
 
   /// {from, type, payload}
@@ -78,6 +87,8 @@ abstract final class HubEventName {
     memberChanged,
     inviteReceived,
     inviteAnswered,
+    inviteExpired,
+    roomClosed,
     messageReceived,
     messageRecalled,
     gameStarted,

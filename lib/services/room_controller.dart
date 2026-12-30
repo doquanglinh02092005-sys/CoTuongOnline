@@ -26,15 +26,28 @@ class RoomController extends ChangeNotifier {
   /// Thời điểm nhận [game], để tính đồng hồ từ số mili giây máy chủ gửi.
   DateTime gameReceivedAt = DateTime.now();
 
+  /// Vừa nối lại, đang tải trạng thái mới nhất từ máy chủ.
+  bool syncing = false;
+
+  /// Đã tải trạng thái ít nhất một lần từ khi mở app hoặc đăng nhập.
+  bool synced = false;
+
+  /// Đã bấm rời phòng nhưng máy chủ chưa nhận được vì mất mạng.
+  bool _leaving = false;
+
   final _notices = StreamController<String>.broadcast();
   final _invites = StreamController<RoomInvite>.broadcast();
   final _started = StreamController<GameSnapshot>.broadcast();
+  final _closedInvites = StreamController<String>.broadcast();
   late final StreamSubscription<HubEvent> _subscription;
 
   /// Thông báo ngắn: người vào/rời phòng, lời mời bị từ chối, hòa bị từ chối.
   Stream<String> get notices => _notices.stream;
   Stream<RoomInvite> get invites => _invites.stream;
   Stream<GameSnapshot> get gameStarted => _started.stream;
+
+  /// Mã các lời mời đã hết hạn, để đóng popup.
+  Stream<String> get closedInvites => _closedInvites.stream;
 
   RoomController(this.hub, this.auth) {
     _subscription = hub.events.listen(_onEvent);
@@ -55,28 +68,49 @@ class RoomController extends ChangeNotifier {
       unawaited(start());
     } else {
       unawaited(hub.disconnect());
-      room = null;
-      game = null;
-      messages = const [];
-      outgoing = const [];
+      _clearRoom();
+      synced = false;
       notifyListeners();
     }
   }
 
   void _onStatus() {
-    if (hub.status.value == HubStatus.connected) unawaited(syncState());
+    syncing = hub.status.value == HubStatus.connected;
+    if (syncing) unawaited(_syncAfterConnect());
     notifyListeners();
   }
 
+  /// Khóa bàn cờ cho tới khi tải xong; tải lỗi mà mạng còn thì thử lại.
+  Future<void> _syncAfterConnect() async {
+    while (!await syncState()) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!syncing || hub.status.value != HubStatus.connected) return;
+    }
+  }
+
+  void _clearRoom() {
+    room = null;
+    messages = const [];
+    outgoing = const [];
+    _setGame(null);
+  }
+
   /// Lấy lại toàn bộ trạng thái sau khi kết nối hoặc kết nối lại.
-  Future<void> syncState() async {
+  Future<bool> syncState() async {
     final Object? result;
     try {
+      if (_leaving) {
+        await hub.invoke(HubMethod.leaveRoom);
+        _leaving = false;
+      }
       result = await hub.invoke(HubMethod.getState);
     } on HubException {
-      return;
+      return false;
     }
-    if (result is! Map) return;
+    if (result is! Map) return false;
+    syncing = false;
+    synced = true;
+    final hadRoom = room != null;
     final roomJson = result['room'];
     final gameJson = result['game'];
     room = roomJson is Map ? Room.fromJson(Map.from(roomJson)) : null;
@@ -96,7 +130,9 @@ class RoomController extends ChangeNotifier {
     _setGame(
       gameJson is Map ? GameSnapshot.fromJson(Map.from(gameJson)) : null,
     );
+    if (hadRoom && room == null) _notices.add('Phòng đã đóng');
     notifyListeners();
+    return true;
   }
 
   void _setGame(GameSnapshot? value) {
@@ -108,7 +144,15 @@ class RoomController extends ChangeNotifier {
     final data = event.data;
     switch (event.name) {
       case HubEventName.roomUpdated:
+        final old = room;
         room = Room.fromJson(data);
+        if (old != null && !old.options.sameAs(room!.options)) {
+          _notices.add('Chủ phòng đã đổi thông tin phòng');
+        }
+      case HubEventName.roomClosed:
+        if (room?.code != data['code']) return;
+        _clearRoom();
+        _notices.add('Phòng đã đóng');
       case HubEventName.memberChanged:
         final name = data['username'];
         final text = switch (data['action']) {
@@ -129,6 +173,12 @@ class RoomController extends ChangeNotifier {
           '${data['username']} đã ${accepted ? 'chấp nhận' : 'từ chối'} lời mời',
         );
         return;
+      case HubEventName.inviteExpired:
+        _closedInvites.add('${data['id']}');
+        if (data['username'] != me) {
+          _notices.add('Lời mời tới ${data['username']} đã hết hạn');
+        }
+        return;
       case HubEventName.messageReceived:
         final message = ChatMessage.fromJson(data);
         if (messages.any((m) => m.id == message.id)) return;
@@ -144,7 +194,7 @@ class RoomController extends ChangeNotifier {
       case HubEventName.gameUpdated:
         _setGame(GameSnapshot.fromJson(data));
       case HubEventName.drawDeclined:
-        _notices.add('${data['username']} không đồng ý hòa');
+        _notices.add('Đối thủ đã từ chối hòa');
         return;
       default:
         return;
@@ -152,13 +202,22 @@ class RoomController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> createRoom(int minutes) async =>
-      _enter(await hub.invoke(HubMethod.createRoom, [minutes]));
+  Future<void> createRoom(RoomOptions options) async => _enter(
+    await hub.invoke(HubMethod.createRoom, [
+      options.toJson(withPassword: true),
+    ]),
+  );
 
-  Future<void> joinRoom(String code) async =>
-      _enter(await hub.invoke(HubMethod.joinRoom, [code]));
+  Future<void> joinRoom(String code, [String password = '']) async =>
+      _enter(await hub.invoke(HubMethod.joinRoom, [code, password]));
+
+  Future<List<RoomSummary>> listRooms() async => [
+    for (final r in await hub.invoke(HubMethod.listRooms) as List? ?? const [])
+      RoomSummary.fromJson(Map.from(r as Map)),
+  ];
 
   Future<void> _enter(Object? json) async {
+    _leaving = false;
     room = Room.fromJson(Map.from(json! as Map));
     messages = const [];
     outgoing = const [];
@@ -169,15 +228,13 @@ class RoomController extends ChangeNotifier {
   }
 
   Future<void> leaveRoom() async {
-    room = null;
-    messages = const [];
-    outgoing = const [];
-    _setGame(null);
+    _clearRoom();
     notifyListeners();
     try {
       await hub.invoke(HubMethod.leaveRoom);
     } on HubException {
-      // Đang mất mạng: máy chủ sẽ tự cho rời phòng khi quá thời gian chờ.
+      // Đang mất mạng thì báo lại ngay khi nối được.
+      _leaving = true;
     }
   }
 
@@ -235,6 +292,10 @@ class RoomController extends ChangeNotifier {
     if (i >= 0) outgoing = [...outgoing]..removeAt(i);
   }
 
+  /// Tin chưa đọc của đối thủ sau [seen] tin đầu, không tính tin đã thu hồi.
+  int unreadAfter(int seen) =>
+      messages.skip(seen).where((m) => m.sender != me && !m.recalled).length;
+
   Future<void> recallMessage(String id) =>
       hub.invoke(HubMethod.recallMessage, [id]);
 
@@ -246,6 +307,7 @@ class RoomController extends ChangeNotifier {
     _notices.close();
     _invites.close();
     _started.close();
+    _closedInvites.close();
     super.dispose();
   }
 }

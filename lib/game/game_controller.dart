@@ -25,6 +25,7 @@ class GameResult {
     'resign' => 'Đầu hàng',
     'draw' => 'Hai bên đồng ý hòa',
     'left' => 'Đối thủ rời trận',
+    'disconnect' => 'Mất kết nối quá thời gian chờ',
     _ => 'Ván đấu kết thúc',
   };
 }
@@ -33,6 +34,7 @@ class GameResult {
 abstract class GameController extends ChangeNotifier {
   static const lowTimeMs = 30000;
 
+  /// Số phút mỗi bên, 0 là không giới hạn.
   final int minutes;
 
   List<ChessPiece> pieces = ChessPiece.initialPieces();
@@ -64,6 +66,13 @@ abstract class GameController extends ChangeNotifier {
   }
 
   bool get redTurn => moves.length.isEven;
+  bool get unlimited => minutes == 0;
+
+  /// Còn dưới 30 giây.
+  bool isLow(bool red) => !unlimited && msOf(red) < lowTimeMs;
+
+  /// Quân trên bàn cờ, kể cả nước đang chờ máy chủ xác nhận.
+  List<ChessPiece> get shownPieces => pieces;
   bool get isOver => result != null;
   Move? get lastMove => moves.isEmpty ? null : moves.last;
 
@@ -110,12 +119,14 @@ abstract class GameController extends ChangeNotifier {
     final elapsed = now.difference(_lastTick).inMilliseconds;
     _lastTick = now;
     if (isOver) return;
-    if (redTurn) {
-      redMs = (redMs - elapsed).clamp(0, redMs);
-    } else {
-      blackMs = (blackMs - elapsed).clamp(0, blackMs);
+    if (!unlimited) {
+      if (redTurn) {
+        redMs = (redMs - elapsed).clamp(0, redMs);
+      } else {
+        blackMs = (blackMs - elapsed).clamp(0, blackMs);
+      }
+      if (msOf(redTurn) == 0) onTimeout();
     }
-    if (msOf(redTurn) == 0) onTimeout();
     notifyListeners();
   }
 
@@ -258,6 +269,9 @@ class LocalGameController extends GameController {
   /// Mã trong danh sách ván đã lưu, để lưu lại lần sau thì ghi đè.
   String? savedId;
 
+  int undosUsed = 0;
+  int hintsUsed = 0;
+
   /// Kết quả ván này đã được tính vào thống kê chưa.
   bool counted = false;
 
@@ -312,6 +326,8 @@ class LocalGameController extends GameController {
     );
     game.savedId = json['savedId'] as String?;
     game.counted = json['counted'] as bool? ?? false;
+    game.undosUsed = json['undosUsed'] as int? ?? 0;
+    game.hintsUsed = json['hintsUsed'] as int? ?? 0;
     game._generation++;
     game._thinking = false;
     game.replay([
@@ -341,12 +357,23 @@ class LocalGameController extends GameController {
   @override
   bool get botThinking => _thinking;
 
-  @override
-  bool get canUndo =>
-      !_thinking && moves.length >= (vsBot ? (humanIsRed ? 2 : 3) : 1);
+  /// Số lần còn lại; null là không giới hạn.
+  int? get undosLeft => _left(undosUsed);
+  int? get hintsLeft => _left(hintsUsed);
+
+  int? _left(int used) {
+    final limit = botLevel?.assists;
+    return limit == null ? null : (limit - used).clamp(0, limit);
+  }
 
   @override
-  bool get canHint => canMove && !_hinting;
+  bool get canUndo =>
+      !_thinking &&
+      undosLeft != 0 &&
+      moves.length >= (vsBot ? (humanIsRed ? 2 : 3) : 1);
+
+  @override
+  bool get canHint => canMove && !_hinting && hint == null && hintsLeft != 0;
 
   @override
   void _tick() {
@@ -395,7 +422,8 @@ class LocalGameController extends GameController {
   Future<void> requestHint() async {
     if (!canHint) return;
     _hinting = true;
-    final at = moves.length;
+    notifyListeners();
+    final at = moves;
     final move = await _engine.chooseMove(
       XiangqiRules.toBoard(pieces),
       redTurn,
@@ -403,7 +431,12 @@ class LocalGameController extends GameController {
     );
     if (_disposed) return;
     _hinting = false;
-    if (moves.length == at && !isOver) hint = move;
+    // Đã đi nước khác trong lúc chờ thì bỏ gợi ý và không tính lượt.
+    if (move != null && identical(moves, at) && !isOver) {
+      hint = move;
+      hintsUsed++;
+      _save();
+    }
     notifyListeners();
   }
 
@@ -416,6 +449,7 @@ class LocalGameController extends GameController {
     final clock = _clocks[keep];
     _clocks.removeRange(keep, _clocks.length);
     result = null;
+    undosUsed++;
     replay(moves.sublist(0, keep));
     syncClock(clock.$1, clock.$2, DateTime.now());
     _save();
@@ -433,6 +467,8 @@ class LocalGameController extends GameController {
     _clocks.clear();
     savedId = null;
     counted = false;
+    undosUsed = 0;
+    hintsUsed = 0;
     replay(const []);
     syncClock(minutes * 60000, minutes * 60000, DateTime.now());
     _save();
@@ -472,6 +508,8 @@ class LocalGameController extends GameController {
     'blackMs': blackMs,
     'savedId': savedId,
     'counted': counted,
+    'undosUsed': undosUsed,
+    'hintsUsed': hintsUsed,
   };
 
   /// Người chơi chủ động thoát trận, không khôi phục nữa.
@@ -492,7 +530,8 @@ class OnlineGameController extends GameController {
   final RoomController room;
 
   /// Nước vừa gửi, chờ máy chủ xác nhận; khóa bàn cờ trong lúc chờ.
-  bool _sending = false;
+  Move? _pending;
+  Timer? _confirmTimer;
   GameSnapshot _snapshot;
 
   OnlineGameController(this.room)
@@ -507,6 +546,21 @@ class OnlineGameController extends GameController {
 
   bool get opponentOffline => _snapshot.offline.contains(opponent);
 
+  /// Số giây còn lại, tính từ lúc nhận gói dữ liệu gần nhất.
+  int _secondsLeft(int ms) {
+    final passed = DateTime.now().difference(room.gameReceivedAt);
+    return ((ms - passed.inMilliseconds) / 1000).ceil().clamp(0, 3600);
+  }
+
+  /// Số giây chờ đối thủ nối lại trước khi bị xử thua.
+  int get opponentWaitSeconds => _secondsLeft(_snapshot.waitMs[opponent] ?? 0);
+
+  /// Số giây trước khi đề nghị hòa tự bị từ chối.
+  int get drawOfferSeconds => _secondsLeft(_snapshot.drawOfferMs);
+
+  /// Phải đi thêm bao nhiêu nước nữa mới được đề nghị hòa lại.
+  int get drawWaitMoves => _snapshot.drawWaitMoves[room.me] ?? 0;
+
   bool get drawOfferedByMe => _snapshot.drawOfferFrom == room.me;
   bool get drawOfferedByOpponent => _snapshot.drawOfferFrom == opponent;
 
@@ -514,11 +568,21 @@ class OnlineGameController extends GameController {
   bool? get mySide => _snapshot.red == room.me;
 
   @override
-  bool get canMove => super.canMove && !_sending;
+  bool get canMove => super.canMove && _pending == null && !room.syncing;
+
+  @override
+  List<ChessPiece> get shownPieces {
+    final move = _pending;
+    return move == null ? pieces : XiangqiRules.applyToPieces(pieces, move);
+  }
 
   void _onRoom() {
     final snapshot = room.game;
-    if (snapshot == null || identical(snapshot, _snapshot)) return;
+    if (snapshot == null || identical(snapshot, _snapshot)) {
+      // Trạng thái đang tải của phòng cũng khóa bàn cờ.
+      notifyListeners();
+      return;
+    }
     _load(snapshot);
     notifyListeners();
   }
@@ -529,7 +593,7 @@ class OnlineGameController extends GameController {
         listEquals(snapshot.moves, moves);
     _snapshot = snapshot;
     if (!sameMoves) {
-      _sending = false;
+      _clearPending();
       final n = moves.length;
       if (snapshot.moves.length == n + 1 &&
           listEquals(snapshot.moves.sublist(0, n), moves)) {
@@ -543,6 +607,7 @@ class OnlineGameController extends GameController {
     if (snapshot.result == null) {
       result = null;
     } else {
+      _clearPending();
       clearSelection();
       result = GameResult(
         snapshot.result == 'draw' ? null : snapshot.result == 'red',
@@ -555,21 +620,44 @@ class OnlineGameController extends GameController {
   @override
   void onTimeout() {}
 
+  void _clearPending() {
+    _pending = null;
+    _confirmTimer?.cancel();
+  }
+
   @override
   void playMove(Move move) {
-    _sending = true;
+    _pending = move;
     notifyListeners();
-    _call(HubMethod.makeMove, move.toJson()).whenComplete(() {
-      _sending = false;
+    _send(move);
+  }
+
+  Future<void> _send(Move move) async {
+    final accepted = await _call(HubMethod.makeMove, move.toJson());
+    if (!identical(_pending, move)) return;
+    if (!accepted) {
+      // Bị từ chối: quân trở về chỗ cũ.
+      _clearPending();
+      if (hasListeners) notifyListeners();
+      return;
+    }
+    // Máy chủ đã nhận nhưng chưa thấy bàn cờ mới thì hỏi lại trạng thái.
+    _confirmTimer = Timer(const Duration(seconds: 3), () async {
+      await room.syncState();
+      if (!identical(_pending, move)) return;
+      _clearPending();
       if (hasListeners) notifyListeners();
     });
   }
 
-  Future<void> _call(String method, [List<Object?> args = const []]) async {
+  /// Trả về false nếu máy chủ từ chối.
+  Future<bool> _call(String method, [List<Object?> args = const []]) async {
     try {
       await room.hub.invoke(method, [_snapshot.gameId, ...args]);
+      return true;
     } on Exception catch (e) {
       report('$e');
+      return false;
     }
   }
 
@@ -582,6 +670,7 @@ class OnlineGameController extends GameController {
 
   @override
   void dispose() {
+    _confirmTimer?.cancel();
     room.removeListener(_onRoom);
     super.dispose();
   }

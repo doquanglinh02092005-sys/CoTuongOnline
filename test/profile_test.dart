@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+import 'dart:typed_data';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:co_tuong/app_shell.dart';
@@ -9,6 +12,7 @@ import 'package:co_tuong/services/app_services.dart';
 import 'package:co_tuong/services/auth_api.dart';
 import 'package:co_tuong/services/auth_session.dart';
 import 'package:co_tuong/widgets/birth_date_field.dart';
+import 'package:co_tuong/widgets/avatar_picker.dart';
 import 'package:co_tuong/widgets/user_avatar.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -99,6 +103,39 @@ void main() {
     await again.login('linh', '123456', remember: true);
     expect(again.user?.phone, '0912345678');
     again.dispose();
+  });
+
+  testWidgets('ảnh đại diện: chỉ nhận JPG, PNG, WebP và cắt vuông giữa ảnh', (
+    t,
+  ) async {
+    expect(isAvatarFormat(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0])), isTrue);
+    expect(isAvatarFormat(ascii.encode('RIFF0000WEBP')), isTrue);
+    expect(isAvatarFormat(ascii.encode('GIF89a')), isFalse);
+    expect(isAvatarFormat(Uint8List(0)), isFalse);
+    await t.runAsync(() async {
+      // Ảnh ngang 300x100: đỏ hai bên, xanh ở 100x100 giữa.
+      final recorder = ui.PictureRecorder();
+      Canvas(recorder)
+        ..drawColor(const Color(0xFFFF0000), BlendMode.src)
+        ..drawRect(
+          const Rect.fromLTWH(100, 0, 100, 100),
+          Paint()..color = const Color(0xFF00FF00),
+        );
+      final wide = await recorder.endRecording().toImage(300, 100);
+      final png = await wide.toByteData(format: ui.ImageByteFormat.png);
+      final bytes = await squareAvatar(png!.buffer.asUint8List());
+      expect(isAvatarFormat(bytes), isTrue);
+      final image = (await (await ui.instantiateImageCodec(
+        bytes,
+      )).getNextFrame()).image;
+      expect((image.width, image.height), (256, 256));
+      final pixels = (await image.toByteData())!;
+      for (final x in [4, 128, 251]) {
+        final at = (128 * 256 + x) * 4;
+        expect(pixels.getUint8(at), lessThan(30), reason: 'cột $x');
+        expect(pixels.getUint8(at + 1), greaterThan(220), reason: 'cột $x');
+      }
+    });
   });
 
   testWidgets('sửa hồ sơ trên giao diện, trang chủ đổi ảnh theo', (t) async {

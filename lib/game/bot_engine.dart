@@ -3,15 +3,18 @@ import 'dart:math';
 import 'xiangqi_rules.dart';
 
 enum BotLevel {
-  easy('Dễ', 'Máy đi nhanh, hay sơ hở', 1),
-  medium('Trung bình', 'Biết bắt quân và tránh mất quân', 2),
-  hard('Khó', 'Tính trước nhiều nước hơn', 3);
+  easy('Dễ', 'Đi lại, gợi ý không giới hạn', 1, null),
+  medium('Trung bình', '3 lần đi lại, 3 lần gợi ý', 2, 3),
+  hard('Khó', 'Không có đi lại, gợi ý', 3, 0);
 
   final String label;
   final String description;
   final int depth;
 
-  const BotLevel(this.label, this.description, this.depth);
+  /// Số lần đi lại và số lần gợi ý mỗi ván (đếm riêng); null là không giới hạn.
+  final int? assists;
+
+  const BotLevel(this.label, this.description, this.depth, this.assists);
 }
 
 /// Nơi giao diện hỏi nước đi của máy và nước gợi ý.
@@ -25,7 +28,13 @@ abstract interface class BotEngine {
 class LocalBotEngine implements BotEngine {
   final Random _random;
 
+  /// Máy nghĩ tối đa 5 giây mỗi nước, chừa một chút để giao diện kịp vẽ.
+  static const maxThinkMs = 4500;
+  Stopwatch _thinking = Stopwatch();
+
   LocalBotEngine([Random? random]) : _random = random ?? Random();
+
+  bool get _outOfTime => _thinking.elapsedMilliseconds > maxThinkMs;
 
   // Không dùng phép dịch bit cho số âm: trên web kết quả thành số dương.
   static const _infinity = 1000000000;
@@ -45,8 +54,10 @@ class LocalBotEngine implements BotEngine {
     // Mức dễ không tính thêm các nước ăn quân ở cuối nên hay sơ hở.
     final captureDepth = level == BotLevel.easy ? 0 : 4;
     final watch = Stopwatch()..start();
+    final total = Stopwatch()..start();
 
     for (final move in moves) {
+      _thinking = total;
       final captured = _make(work, move);
       final score = -_search(
         work,
@@ -57,6 +68,8 @@ class LocalBotEngine implements BotEngine {
         captureDepth,
       );
       _unmake(work, move, captured);
+      // Hết giờ giữa chừng thì điểm nước này chưa tính xong, bỏ qua.
+      if (_outOfTime) break;
 
       if (score > bestScore) {
         bestScore = score;
@@ -104,7 +117,7 @@ class LocalBotEngine implements BotEngine {
       _unmake(board, move, captured);
       best = max(best, score);
       alpha = max(alpha, score);
-      if (alpha >= beta) break;
+      if (alpha >= beta || _outOfTime) break;
     }
     return best;
   }

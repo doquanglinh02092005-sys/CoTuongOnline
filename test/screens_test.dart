@@ -1,3 +1,4 @@
+import 'package:co_tuong/models/room.dart';
 import 'package:co_tuong/app_shell.dart';
 import 'package:co_tuong/demo/demo_client.dart';
 import 'package:co_tuong/demo/demo_server.dart';
@@ -83,7 +84,7 @@ void main() {
     await t.enterText(find.byType(TextFormField).at(1), 'saimatkhau');
     await tapText(t, 'ĐĂNG NHẬP');
     expect(
-      find.text('Tên tài khoản hoặc mật khẩu không đúng.'),
+      find.text('Tên đăng nhập hoặc mật khẩu không đúng.'),
       findsOneWidget,
     );
 
@@ -112,15 +113,27 @@ void main() {
     server.verifyOtp('cu@example.com', DemoServer.demoOtp);
     await open(t, const Size(1366, 1000));
     await tapText(t, 'Tạo tài khoản mới');
-    await tapText(t, 'TẠO TÀI KHOẢN');
-    for (final text in [
-      'Vui lòng nhập họ và tên',
-      'Email không hợp lệ',
-      'Tên tài khoản 6–30 ký tự: chữ không dấu, số, dấu _',
-      'Mật khẩu 8–64 ký tự, có chữ hoa, chữ thường, số và ký tự đặc biệt',
-      'Vui lòng xác nhận mật khẩu',
-    ]) {
-      expect(find.text(text), findsOneWidget);
+    bool canSubmit() => t
+        .widget<ElevatedButton>(find.widgetWithText(ElevatedButton, 'ĐĂNG KÝ'))
+        .enabled;
+    expect(canSubmit(), isFalse);
+    // Rời ô nào thì ô đó mới báo lỗi.
+    final messages = [
+      'Vui lòng nhập họ tên.',
+      'Email không đúng định dạng.',
+      'Tên đăng nhập gồm 6–30 ký tự, chỉ dùng chữ, số và dấu gạch dưới.',
+      'Mật khẩu cần 8–64 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt.',
+      'Mật khẩu xác nhận không khớp.',
+    ];
+    for (final (i, wrong) in ['', 'sai', 'a b', 'yeu', 'khac'].indexed) {
+      await t.showKeyboard(find.byType(TextFormField).at(i));
+      await t.enterText(find.byType(TextFormField).at(i), wrong);
+      await t.pump();
+      expect(find.text(messages[i]), findsNothing);
+      FocusManager.instance.primaryFocus?.unfocus();
+      await t.pump();
+      await t.pump();
+      expect(find.text(messages[i]), findsOneWidget);
     }
 
     final values = [
@@ -133,21 +146,31 @@ void main() {
     for (var i = 0; i < 5; i++) {
       await t.enterText(find.byType(TextFormField).at(i), values[i]);
     }
+    await t.pump();
+    expect(canSubmit(), isFalse, reason: 'chưa đồng ý điều khoản');
     await t.ensureVisible(find.byType(Checkbox));
     await t.tap(find.byType(Checkbox));
-    await tapText(t, 'TẠO TÀI KHOẢN');
+    await t.pump();
+    expect(canSubmit(), isTrue);
+    // Sửa mật khẩu thì ô xác nhận được kiểm tra lại.
+    await t.enterText(find.byType(TextFormField).at(3), 'Matkhau@2');
+    await t.pump();
+    expect(find.text('Mật khẩu xác nhận không khớp.'), findsOneWidget);
+    expect(canSubmit(), isFalse);
+    await t.enterText(find.byType(TextFormField).at(3), 'Matkhau@1');
+    await tapText(t, 'ĐĂNG KÝ');
     expect(find.text('Tên tài khoản đã tồn tại'), findsOneWidget);
 
     await t.enterText(find.byType(TextFormField).at(2), 'linhmoi');
     await t.pump();
     expect(find.text('Tên tài khoản đã tồn tại'), findsNothing);
-    await tapText(t, 'TẠO TÀI KHOẢN');
+    await tapText(t, 'ĐĂNG KÝ');
     expect(find.text('Nhập mã OTP'), findsOneWidget);
     expect(find.textContaining('Gửi lại mã sau'), findsOneWidget);
 
     await t.enterText(find.byType(TextField), '000000');
     await settle(t);
-    expect(find.text('Mã OTP không đúng hoặc đã hết hạn.'), findsOneWidget);
+    expect(find.text('Mã OTP không đúng. Bạn còn 4 lần thử.'), findsOneWidget);
 
     await t.enterText(find.byType(TextField), '123456');
     await settle(t);
@@ -163,22 +186,28 @@ void main() {
     other.auth.login('banbe', '123456', remember: false).ignore();
     await settle(t);
 
-    await AppServices.instance.room.createRoom(10);
+    await AppServices.instance.room.createRoom(const RoomOptions());
     await settle(t);
     expect(find.byType(RoomScreen), findsOneWidget);
-    expect(find.text('CHỜ NGƯỜI CHƠI'), findsOneWidget);
+    expect(find.text('Đang chờ đối thủ'), findsOneWidget);
 
     await other.room.joinRoom(AppServices.instance.room.room!.code);
     await settle(t);
-    expect(find.text('Chưa sẵn sàng'), findsOneWidget);
+    expect(find.text('Chưa sẵn sàng'), findsNWidgets(2));
+    ElevatedButton start() =>
+        t.widget(find.widgetWithText(ElevatedButton, 'BẮT ĐẦU'));
+    expect(start().enabled, isFalse);
     await other.room.setReady(true);
     await settle(t);
+    expect(start().enabled, isFalse, reason: 'mới một người sẵn sàng');
+    await tapText(t, 'SẴN SÀNG');
+    expect(start().enabled, isTrue);
     await tapText(t, 'BẮT ĐẦU');
     expect(find.byType(ChessScreen), findsOneWidget);
 
     await other.hub.invoke('OfferDraw', [other.room.game!.gameId]);
     await settle(t);
-    expect(find.text('banbe muốn hòa ván này.'), findsOneWidget);
+    expect(find.text('banbe đề nghị hòa'), findsOneWidget);
     await tapText(t, 'Chấp nhận');
     expect(find.text('HÒA CỜ'), findsOneWidget);
     await tapText(t, 'Về phòng chờ');
@@ -250,9 +279,10 @@ void main() {
     final other = services();
     other.auth.login('banbe', '123456', remember: false).ignore();
     await settle(t);
-    await app.room.createRoom(10);
+    await app.room.createRoom(const RoomOptions());
     await other.room.joinRoom(app.room.room!.code);
     await other.room.setReady(true);
+    await app.room.setReady(true);
     await app.room.startGame();
     await settle(t);
 
@@ -334,15 +364,21 @@ void main() {
       final other = services();
       other.auth.login('banbe', '123456', remember: false).ignore();
       await settle(t);
-      await app.room.createRoom(10);
+      await app.room.createRoom(const RoomOptions());
       await other.room.joinRoom(app.room.room!.code);
       await other.room.setReady(true);
+      await app.room.setReady(true);
       await app.room.startGame();
       await settle(t);
       await app.call.call(withVideo: true);
       await other.call.accept();
       await settle(t);
-      final hangUp = find.byIcon(Icons.call_end);
+      // Khung lớn ghi chữ, khung nhỏ chỉ có biểu tượng.
+      final hangUp = find.byWidgetPredicate(
+        (w) =>
+            w is Text && w.data == 'Kết thúc' ||
+            w is Icon && w.icon == Icons.call_end,
+      );
       expect(hangUp, findsOneWidget);
       final panel = t.getRect(
         find.ancestor(of: hangUp, matching: find.byType(Material)).last,

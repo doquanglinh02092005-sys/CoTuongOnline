@@ -11,6 +11,11 @@ class RegisterData {
   final String password;
   final String confirmPassword;
   final bool acceptedTerms;
+
+  // Không bắt buộc.
+  final String phone;
+  final DateTime? birthDate;
+  final String? gender;
   final String? avatar;
 
   const RegisterData({
@@ -20,6 +25,9 @@ class RegisterData {
     required this.password,
     required this.confirmPassword,
     required this.acceptedTerms,
+    this.phone = '',
+    this.birthDate,
+    this.gender,
     this.avatar,
   });
 
@@ -30,6 +38,9 @@ class RegisterData {
     'password': password,
     'confirmPassword': confirmPassword,
     'acceptedTerms': acceptedTerms,
+    'phone': phone,
+    'birthDate': dateToJson(birthDate),
+    'gender': gender,
     'avatar': avatar,
   };
 }
@@ -52,7 +63,8 @@ class ProfileUpdate {
     'phone': phone,
     'birthDate': dateToJson(birthDate),
     'gender': gender,
-    'avatar': avatar,
+    // Địa chỉ ảnh là ảnh máy chủ đang giữ, không gửi thì máy chủ giữ nguyên.
+    if (!isAvatarUrl(avatar)) 'avatar': avatar,
   };
 }
 
@@ -69,12 +81,18 @@ class AuthTokens {
     required this.user,
   });
 
-  factory AuthTokens.fromJson(Map<String, dynamic> json) => AuthTokens(
-    accessToken: json['accessToken'] as String,
-    refreshToken: json['refreshToken'] as String,
-    expiresAt: DateTime.parse(json['expiresAt'] as String),
-    user: AppUser.fromJson(Map<String, dynamic>.from(json['user'] as Map)),
-  );
+  /// Máy chủ trả expiresIn (số giây còn lại), phiên lưu trên máy có expiresAt.
+  factory AuthTokens.fromJson(Map<String, dynamic> json) {
+    final expiresIn = json['expiresIn'];
+    return AuthTokens(
+      accessToken: json['accessToken'] as String,
+      refreshToken: json['refreshToken'] as String,
+      expiresAt: expiresIn is int
+          ? DateTime.now().add(Duration(seconds: expiresIn))
+          : DateTime.parse(json['expiresAt'] as String),
+      user: AppUser.fromJson(Map<String, dynamic>.from(json['user'] as Map)),
+    );
+  }
 
   AuthTokens withUser(AppUser user) => AuthTokens(
     accessToken: accessToken,
@@ -123,6 +141,11 @@ abstract interface class AuthApi {
   Future<void> register(RegisterData data);
   Future<void> verifyOtp(String email, String code);
   Future<void> resendOtp(String email);
+
+  /// Gửi mã OTP để đặt lại mật khẩu; gọi lại để gửi mã mới.
+  Future<void> forgotPassword(String email);
+  Future<void> resetPassword(String email, String code, String newPassword);
+
   Future<AuthTokens> login(String username, String password);
   Future<AuthTokens> refresh(String refreshToken);
   Future<void> logout(String refreshToken);
@@ -153,18 +176,28 @@ class HttpAuthApi implements AuthApi {
       _post('/api/auth/resend-otp', {'email': email});
 
   @override
-  Future<AuthTokens> login(String username, String password) async =>
-      AuthTokens.fromJson(
-        await _post('/api/auth/login', {
-          'username': username,
-          'password': password,
-        }),
-      );
+  Future<void> forgotPassword(String email) =>
+      _post('/api/auth/forgot-password', {'email': email});
 
   @override
-  Future<AuthTokens> refresh(String refreshToken) async => AuthTokens.fromJson(
-    await _post('/api/auth/refresh', {'refreshToken': refreshToken}),
+  Future<void> resetPassword(String email, String code, String newPassword) =>
+      _post('/api/auth/reset-password', {
+        'email': email,
+        'otp': code,
+        'newPassword': newPassword,
+      });
+
+  @override
+  Future<AuthTokens> login(String username, String password) async => _tokens(
+    await _post('/api/auth/login', {
+      'username': username,
+      'password': password,
+    }),
   );
+
+  @override
+  Future<AuthTokens> refresh(String refreshToken) async =>
+      _tokens(await _post('/api/auth/refresh', {'refreshToken': refreshToken}));
 
   @override
   Future<void> logout(String refreshToken) =>
@@ -173,13 +206,31 @@ class HttpAuthApi implements AuthApi {
   @override
   Future<AppUser> updateProfile(String accessToken, ProfileUpdate data) async =>
       AppUser.fromJson(
-        await _send(
-          'PUT',
-          '/api/users/me',
-          data.toJson(),
-          accessToken: accessToken,
+        _withAvatar(
+          await _send(
+            'PUT',
+            '/api/users/me',
+            data.toJson(),
+            accessToken: accessToken,
+          ),
         ),
       );
+
+  AuthTokens _tokens(Map<String, dynamic> json) => AuthTokens.fromJson({
+    ...json,
+    'user': _withAvatar(Map<String, dynamic>.from(json['user'] as Map)),
+  });
+
+  /// Backend trả avatarUrl tính từ gốc máy chủ. Ảnh mặc định của máy chủ là
+  /// SVG, app không vẽ được nên dùng chữ cái đầu của tên.
+  Map<String, dynamic> _withAvatar(Map<String, dynamic> user) {
+    final url = user['avatarUrl'];
+    if (url is! String) return user;
+    return {
+      ...user,
+      'avatar': url.endsWith('/default.svg') ? null : '$baseUrl$url',
+    };
+  }
 
   Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) =>
       _send('POST', path, body);

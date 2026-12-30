@@ -24,7 +24,10 @@ class SavedGameInfo extends StatelessWidget {
     final lines = [
       if (game.vsBot) game.opponent,
       '$moves nước · Lượt quân ${moves.isEven ? "đỏ" : "đen"}',
-      'Đỏ ${_clock(game.redMs)} · Đen ${_clock(game.blackMs)}',
+      if (game.game['minutes'] == 0)
+        'Không giới hạn thời gian'
+      else
+        'Đỏ ${_clock(game.redMs)} · Đen ${_clock(game.blackMs)}',
       'Lưu lúc ${_two(at.hour)}:${_two(at.minute)}, ${formatDate(at)}',
     ];
 

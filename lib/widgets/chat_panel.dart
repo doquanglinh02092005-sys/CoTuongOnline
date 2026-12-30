@@ -26,7 +26,78 @@ const _emojis = [
 
 enum _Tray { none, emoji, phrases }
 
-/// Khung chat dùng chung cho phòng chờ và ván đấu.
+/// Khung chat có tiêu đề, thu gọn được; khi thu gọn hiện số tin chưa đọc.
+class ChatCard extends StatefulWidget {
+  final RoomController room;
+  final double height;
+
+  const ChatCard({super.key, required this.room, required this.height});
+
+  @override
+  State<ChatCard> createState() => _ChatCardState();
+}
+
+class _ChatCardState extends State<ChatCard> {
+  bool open = true;
+  int seen = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+      decoration: BoxDecoration(
+        color: AppTheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.border),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'Trò chuyện',
+                style: TextStyle(
+                  color: AppTheme.gold,
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (!open)
+                ListenableBuilder(
+                  listenable: widget.room,
+                  builder: (context, _) {
+                    final unread = widget.room.unreadAfter(seen);
+                    return Badge(
+                      isLabelVisible: unread > 0,
+                      label: Text('$unread'),
+                    );
+                  },
+                ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => setState(() {
+                  open = !open;
+                  seen = widget.room.messages.length;
+                }),
+                child: Text(open ? 'Thu gọn' : 'Mở chat'),
+              ),
+            ],
+          ),
+          if (open)
+            SizedBox(
+              height: widget.height,
+              child: ChatPanel(room: widget.room),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Nội dung chat dùng chung cho phòng chờ và ván đấu.
 class ChatPanel extends StatefulWidget {
   final RoomController room;
 
@@ -37,7 +108,7 @@ class ChatPanel extends StatefulWidget {
 }
 
 class _ChatPanelState extends State<ChatPanel> {
-  static const maxLength = 300;
+  static const maxLength = 500;
 
   final input = TextEditingController();
   final focus = FocusNode();
@@ -217,13 +288,6 @@ class _ChatPanelState extends State<ChatPanel> {
             visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.close, color: AppTheme.muted),
           ),
-          IconButton(
-            onPressed: () => widget.room.resend(message),
-            tooltip: 'Gửi lại',
-            iconSize: 16,
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.refresh, color: AppTheme.gold),
-          ),
         ],
         Flexible(
           child: Container(
@@ -240,7 +304,33 @@ class _ChatPanelState extends State<ChatPanel> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(message.text, style: const TextStyle(fontSize: 13)),
-                sendStatus(message.createdAt, message.status),
+                if (failed)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Chưa gửi được · ',
+                        style: TextStyle(fontSize: 11, color: AppTheme.danger),
+                      ),
+                      InkWell(
+                        onTap: () => widget.room.resend(message),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            'Gửi lại',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.gold,
+                              fontWeight: FontWeight.bold,
+                              decoration: TextDecoration.underline,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  sendStatus(message.createdAt, message.status),
               ],
             ),
           ),
@@ -403,7 +493,7 @@ class _ChatPanelState extends State<ChatPanel> {
                     child: ActionChip(
                       onPressed: scrollToEnd,
                       avatar: const Icon(Icons.arrow_downward, size: 16),
-                      label: Text('$newCount tin nhắn mới'),
+                      label: Text('Tin mới ($newCount)'),
                     ),
                   ),
                 ),
@@ -440,19 +530,34 @@ class _ChatPanelState extends State<ChatPanel> {
                   counterText: '',
                   isDense: true,
                   contentPadding: const EdgeInsets.all(12),
-                  suffixIcon: IconButton(
-                    onPressed: online ? send : null,
-                    tooltip: 'Gửi',
-                    icon: const Icon(
-                      Icons.send,
+                  // Tin trống thì nút gửi mờ.
+                  suffixIcon: ValueListenableBuilder(
+                    valueListenable: input,
+                    builder: (context, value, _) => IconButton(
+                      onPressed: online && value.text.trim().isNotEmpty
+                          ? send
+                          : null,
+                      tooltip: 'Gửi',
                       color: AppTheme.gold,
-                      size: 20,
+                      iconSize: 20,
+                      icon: const Icon(Icons.send),
                     ),
                   ),
                 ),
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 3),
+        Align(
+          alignment: Alignment.centerRight,
+          child: ValueListenableBuilder(
+            valueListenable: input,
+            builder: (context, value, _) => Text(
+              '${value.text.characters.length}/$maxLength',
+              style: const TextStyle(color: AppTheme.muted, fontSize: 11),
+            ),
+          ),
         ),
       ],
     );

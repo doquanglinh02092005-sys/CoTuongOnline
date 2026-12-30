@@ -23,21 +23,35 @@ typedef DemoSender = void Function(String event, Map<String, dynamic> data);
 
 class _Account {
   AppUser user;
-  final String password;
+  String password;
   bool verified;
+
+  /// Số lần nhập sai mật khẩu liên tiếp và lúc được thử lại.
+  int wrongPasswords = 0;
+  DateTime? lockedUntil;
 
   _Account(this.user, this.password, {this.verified = false});
 }
 
+/// Một lần gửi mã OTP; mã luôn là [DemoServer.demoOtp].
+class _Otp {
+  final DateTime sentAt;
+  int attemptsLeft = 5;
+
+  _Otp(this.sentAt);
+}
+
 class _Room {
   final String code;
-  final int minutes;
+  final RoomOptions options;
   final List<String> members = [];
   final Set<String> ready = {};
   final List<ChatMessage> messages = [];
   _Game? game;
 
-  _Room(this.code, this.minutes);
+  _Room(this.code, this.options);
+
+  int get minutes => options.minutes;
 }
 
 class _Game {
@@ -54,6 +68,19 @@ class _Game {
   String? result;
   String? reason;
   String? drawOfferFrom;
+  DateTime drawOfferUntil = DateTime.now();
+  Timer? drawTimer;
+
+  /// Số nước mỗi người đã đi vào lần đề nghị hòa gần nhất của họ.
+  final movesAtOffer = <String, int>{};
+
+  int movesOf(String username) =>
+      username == red ? (moves.length + 1) ~/ 2 : moves.length ~/ 2;
+
+  int drawWait(String username) {
+    final last = movesAtOffer[username];
+    return last == null ? 0 : max(0, 5 - (movesOf(username) - last));
+  }
 
   _Game(this.id, this.red, this.black, this.minutes)
     : redMs = minutes * 60000,
@@ -67,19 +94,34 @@ class _Game {
 class DemoServer {
   static const demoOtp = '123456';
 
+  static const loginLock = Duration(minutes: 15);
+
   final Duration accessTokenLife;
+
+  /// Thời gian chờ người mất kết nối quay lại.
   final Duration leaveGrace;
+  final Duration inviteLife;
+  final Duration drawLife;
   final _random = Random();
+  final DateTime Function() _clock;
   final _accounts = <String, _Account>{};
+
+  /// Mã đang chờ nhập, theo mục đích và email.
+  final _otps = <(bool reset, String email), _Otp>{};
   final _senders = <String, DemoSender>{};
   final _rooms = <String, _Room>{};
   final _invites = <String, (RoomInvite, String)>{};
+  final _inviteTimers = <String, Timer>{};
   final _leaveTimers = <String, Timer>{};
+  final _leaveAt = <String, DateTime>{};
   var _nextId = 0;
 
   DemoServer({
     this.accessTokenLife = const Duration(minutes: 5),
-    this.leaveGrace = const Duration(seconds: 30),
+    this.leaveGrace = const Duration(seconds: 60),
+    this.inviteLife = const Duration(seconds: 60),
+    this.drawLife = const Duration(seconds: 30),
+    this._clock = DateTime.now,
   }) {
     for (final (username, name) in [('linh', 'Linh'), ('banbe', 'Bạn Bè')]) {
       _accounts[username] = _Account(
@@ -116,36 +158,143 @@ class DemoServer {
         username: data.username,
         fullName: data.fullName,
         email: data.email,
+        phone: data.phone,
+        birthDate: data.birthDate,
+        gender: data.gender,
         avatar: data.avatar,
       ),
       data.password,
     );
+    _otps[(false, data.email)] = _Otp(_clock());
+  }
+
+  _Account _accountOf(String email) =>
+      _accounts.values.where((a) => a.user.email == email).firstOrNull ??
+      (throw const ApiException(
+        404,
+        'Email chưa đăng ký.',
+        {},
+        'ACCOUNT_NOT_FOUND',
+      ));
+
+  /// Gửi mã kích hoạt, hoặc mã đặt lại mật khẩu nếu [reset]; cách nhau 60 giây.
+  void sendOtp(String email, {bool reset = false}) {
+    if (_accountOf(email).verified && !reset) {
+      throw const ApiException(
+        409,
+        'Tài khoản đã được kích hoạt. Bạn có thể đăng nhập.',
+        {},
+        'ALREADY_ACTIVATED',
+      );
+    }
+    final now = _clock();
+    final last = _otps[(reset, email)];
+    final wait = last == null ? 0 : 60 - now.difference(last.sentAt).inSeconds;
+    if (wait > 0) {
+      throw ApiException(
+        429,
+        'Vui lòng đợi $wait giây rồi gửi lại.',
+        const {},
+        'OTP_RESEND_TOO_SOON',
+        {'retryAfterSeconds': wait},
+      );
+    }
+    _otps[(reset, email)] = _Otp(now);
+  }
+
+  /// Mã sống 5 phút và nhập sai tối đa 5 lần, giống Backend.
+  void _checkOtp(String email, String code, {required bool reset}) {
+    final otp = _otps[(reset, email)];
+    if (otp == null) {
+      throw const ApiException(
+        400,
+        'Chưa có mã xác thực. Vui lòng bấm Gửi lại mã.',
+      );
+    }
+    if (_clock().difference(otp.sentAt) >= const Duration(minutes: 5)) {
+      throw const ApiException(
+        400,
+        'Mã đã hết hạn. Vui lòng bấm Gửi lại mã.',
+        {},
+        'OTP_EXPIRED',
+      );
+    }
+    if (otp.attemptsLeft > 0 && code == demoOtp) {
+      _otps.remove((reset, email));
+      return;
+    }
+    if (otp.attemptsLeft > 0) otp.attemptsLeft--;
+    if (otp.attemptsLeft == 0) {
+      throw const ApiException(
+        429,
+        'Bạn đã nhập sai quá nhiều lần. Vui lòng bấm Gửi lại mã.',
+        {},
+        'OTP_MAX_ATTEMPTS_EXCEEDED',
+      );
+    }
+    throw ApiException(
+      400,
+      'Mã OTP không đúng. Bạn còn ${otp.attemptsLeft} lần thử.',
+      const {},
+      'OTP_INVALID',
+      {'remainingAttempts': otp.attemptsLeft},
+    );
+  }
+
+  void resetPassword(String email, String code, String newPassword) {
+    final account = _accountOf(email);
+    _checkOtp(email, code, reset: true);
+    account.password = newPassword;
   }
 
   void verifyOtp(String email, String code) {
-    final account = _accounts.values
-        .where((a) => a.user.email == email)
-        .firstOrNull;
-    if (account == null) {
-      throw const ApiException(404, 'Email chưa đăng ký.', {},
-          'ACCOUNT_NOT_FOUND');
-    }
-    if (code != demoOtp) {
-      throw const ApiException(400, 'Mã OTP không đúng hoặc đã hết hạn.');
-    }
+    final account = _accountOf(email);
+    _checkOtp(email, code, reset: false);
     account.verified = true;
   }
 
-  AuthTokens login(String username, String password) {
-    final account = _accounts[username];
-    if (account == null || account.password != password) {
-      throw const ApiException(401, 'Tên tài khoản hoặc mật khẩu không đúng.');
+  /// [identifier] là tên đăng nhập hoặc email.
+  AuthTokens login(String identifier, String password) {
+    final account =
+        _accounts[identifier] ??
+        _accounts.values.where((a) => a.user.email == identifier).firstOrNull;
+    final wait = account?.lockedUntil?.difference(_clock());
+    if (account != null && wait != null && !wait.isNegative) {
+      throw _locked(wait);
     }
+    if (account == null || account.password != password) {
+      if (account != null && ++account.wrongPasswords >= 5) {
+        account.wrongPasswords = 0;
+        account.lockedUntil = _clock().add(loginLock);
+        throw _locked(loginLock);
+      }
+      throw const ApiException(
+        401,
+        'Tên đăng nhập hoặc mật khẩu không đúng.',
+        {},
+        'INVALID_CREDENTIALS',
+      );
+    }
+    account.wrongPasswords = 0;
     if (!account.verified) {
-      throw const ApiException(403, 'Tài khoản chưa xác thực OTP.');
+      throw ApiException(
+        403,
+        'Tài khoản chưa được kích hoạt. Vui lòng nhập mã OTP.',
+        const {},
+        'ACCOUNT_NOT_ACTIVATED',
+        {'email': account.user.email},
+      );
     }
     return _tokensFor(account.user);
   }
+
+  static ApiException _locked(Duration wait) => ApiException(
+    429,
+    'Bạn đã nhập sai 5 lần.',
+    const {},
+    'LOGIN_LOCKED',
+    {'retryAfterSeconds': wait.inSeconds},
+  );
 
   AuthTokens refresh(String token) {
     final username = userOfToken(token, type: 'refresh');
@@ -216,6 +365,7 @@ class DemoServer {
   void connect(String username, DemoSender send) {
     _senders[username] = send;
     _leaveTimers.remove(username)?.cancel();
+    _leaveAt.remove(username);
     final room = _roomOf(username);
     if (room != null) {
       _roomChanged(room);
@@ -237,14 +387,25 @@ class DemoServer {
       'username': username,
       'action': 'offline',
     });
+    _waitForReturn(room, username);
     _gameChanged(room);
+  }
 
-    // Đang chơi thì giữ chỗ để người chơi quay lại, đồng hồ vẫn chạy.
+  /// Giữ chỗ để người chơi quay lại, đồng hồ vẫn chạy. Quá thời gian chờ thì
+  /// bị xử thua, nhưng còn trong phòng thêm một lúc để kịp xem kết quả.
+  void _waitForReturn(_Room room, String username) {
+    _leaveAt[username] = DateTime.now().add(leaveGrace);
     _leaveTimers[username] = Timer(leaveGrace, () {
       _leaveTimers.remove(username);
-      if (room.game == null || room.game!.result != null) {
+      _leaveAt.remove(username);
+      if (!room.members.contains(username)) return;
+      final game = room.game;
+      if (game == null || game.result != null) {
         _leave(room, username);
+        return;
       }
+      _end(room, game, username == game.red ? 'black' : 'red', 'disconnect');
+      _waitForReturn(room, username);
     });
   }
 
@@ -288,13 +449,34 @@ class DemoServer {
         do {
           code = (100000 + _random.nextInt(900000)).toString();
         } while (_rooms.containsKey(code));
-        final room = _Room(code, (args[0] as num).toInt());
+        final room = _Room(
+          code,
+          RoomOptions.fromJson(Map.from(args[0]! as Map)),
+        );
         room.members.add(username);
         _rooms[code] = room;
         return _roomJson(room).toJson();
 
       case HubMethod.joinRoom:
-        return _join(username, args[0] as String);
+        return _join(
+          username,
+          args[0] as String,
+          password: args.length > 1 ? args[1] as String : '',
+        );
+
+      case HubMethod.listRooms:
+        return [
+          for (final room in _rooms.values)
+            RoomSummary(
+              code: room.code,
+              name: room.options.name,
+              host: room.members.first,
+              minutes: room.minutes,
+              isPrivate: room.options.isPrivate,
+              members: room.members.length,
+              playing: room.game != null && room.game!.result == null,
+            ).toJson(),
+        ];
 
       case HubMethod.leaveRoom:
         _leaveCurrent(username);
@@ -316,7 +498,15 @@ class DemoServer {
         if (!_roomJson(room).allReady) {
           throw const DemoError('Cần đủ hai người và mọi người đã sẵn sàng.');
         }
-        final hostRed = room.game == null || room.game!.black == username;
+        final last = room.game;
+        // Ván sau đổi màu quân.
+        final hostRed = last != null
+            ? last.black == username
+            : switch (room.options.hostColor) {
+                'black' => false,
+                'random' => _random.nextBool(),
+                _ => true,
+              };
         final guest = room.members.last;
         final game = _Game(
           _id('g'),
@@ -343,23 +533,48 @@ class DemoServer {
         if (!_senders.containsKey(target)) {
           throw DemoError('$target không tồn tại hoặc đang ngoại tuyến.');
         }
+        if (_invites.values.any(
+          (i) => i.$2 == target && i.$1.roomCode == room.code,
+        )) {
+          throw DemoError('Bạn đã mời $target, đang chờ trả lời.');
+        }
         final invite = RoomInvite(
           id: _id('i'),
           from: username,
           roomCode: room.code,
+          roomName: room.options.name,
+          secondsLeft: inviteLife.inSeconds,
           minutes: room.minutes,
         );
         _invites[invite.id] = (invite, target);
+        _inviteTimers[invite.id] = Timer(inviteLife, () {
+          _inviteTimers.remove(invite.id);
+          if (_invites.remove(invite.id) == null) return;
+          for (final u in [username, target]) {
+            _send(u, HubEventName.inviteExpired, {
+              'id': invite.id,
+              'username': target,
+            });
+          }
+        });
         _send(target, HubEventName.inviteReceived, invite.toJson());
         return null;
 
       case HubMethod.respondInvite:
         final entry = _invites.remove(args[0]);
+        _inviteTimers.remove(args[0])?.cancel();
         if (entry == null || entry.$2 != username) {
           throw const DemoError('Lời mời không còn hiệu lực.');
         }
         final accept = args[1] as bool;
-        final result = accept ? _join(username, entry.$1.roomCode) : null;
+        Map<String, dynamic>? result;
+        if (accept) {
+          try {
+            result = _join(username, entry.$1.roomCode, invited: true);
+          } on DemoError {
+            throw const DemoError('Lời mời không còn hiệu lực.');
+          }
+        }
         _send(entry.$1.from, HubEventName.inviteAnswered, {
           'username': username,
           'accepted': accept,
@@ -370,6 +585,10 @@ class DemoServer {
         final room = _requireRoom(username);
         final text = (args[0] as String).trim();
         if (text.isEmpty) return null;
+        if (text.length > 500) throw const DemoError('Tin nhắn quá dài.');
+        if (!room.options.allowTextChat) {
+          throw const DemoError('Phòng này đã tắt chat.');
+        }
         final message = ChatMessage(
           id: _id('m'),
           sender: username,
@@ -408,7 +627,17 @@ class DemoServer {
 
       case HubMethod.offerDraw:
         final (room, game) = _requireGame(username, args[0]);
-        game.drawOfferFrom ??= username;
+        if (game.drawOfferFrom != null) {
+          throw const DemoError('Đang chờ trả lời một đề nghị hòa.');
+        }
+        final wait = game.drawWait(username);
+        if (wait > 0) {
+          throw DemoError('Đi thêm $wait nước nữa mới đề nghị lại được.');
+        }
+        game.drawOfferFrom = username;
+        game.movesAtOffer[username] = game.movesOf(username);
+        game.drawOfferUntil = DateTime.now().add(drawLife);
+        game.drawTimer = Timer(drawLife, () => _declineDraw(room, game));
         _gameChanged(room);
         return null;
 
@@ -418,12 +647,10 @@ class DemoServer {
         if (from == null || from == username) {
           throw const DemoError('Không có đề nghị hòa nào.');
         }
-        game.drawOfferFrom = null;
         if (args[1] as bool) {
           _end(room, game, 'draw', 'draw');
         } else {
-          _gameChanged(room);
-          _send(from, HubEventName.drawDeclined, {'username': username});
+          _declineDraw(room, game);
         }
         return null;
 
@@ -456,11 +683,24 @@ class DemoServer {
     return (room, game);
   }
 
-  Map<String, dynamic> _join(String username, String code) {
+  Map<String, dynamic> _join(
+    String username,
+    String code, {
+    String password = '',
+    bool invited = false,
+  }) {
     final room = _rooms[code];
     if (room == null) throw const DemoError('Không tìm thấy phòng này.');
     if (!room.members.contains(username)) {
       if (room.members.length >= 2) throw const DemoError('Phòng đã đủ người.');
+      final options = room.options;
+      if (options.isPrivate && !invited && password != options.password) {
+        throw DemoError(
+          password.isEmpty
+              ? 'Phòng này cần mật khẩu.'
+              : 'Mật khẩu phòng không đúng.',
+        );
+      }
       _leaveCurrent(username);
       room.members.add(username);
       _toOthers(room, username, HubEventName.memberChanged, {
@@ -472,6 +712,15 @@ class DemoServer {
     return _roomJson(room).toJson();
   }
 
+  /// Đóng phòng, mọi người trong phòng về sảnh.
+  void closeRoom(String code) {
+    final room = _rooms.remove(code);
+    if (room == null) return;
+    room.game?.flag?.cancel();
+    room.game?.drawTimer?.cancel();
+    _toRoom(room, HubEventName.roomClosed, {'code': code});
+  }
+
   void _leaveCurrent(String username) {
     final room = _roomOf(username);
     if (room != null) _leave(room, username);
@@ -480,7 +729,8 @@ class DemoServer {
   void _leave(_Room room, String username) {
     final game = room.game;
     if (game != null && game.result == null) {
-      _end(room, game, username == game.red ? 'black' : 'red', 'left');
+      // Rời phòng khi đang đấu tính là đầu hàng.
+      _end(room, game, username == game.red ? 'black' : 'red', 'resign');
     }
     room.members.remove(username);
     room.ready.clear();
@@ -497,7 +747,7 @@ class DemoServer {
 
   Room _roomJson(_Room room) => Room(
     code: room.code,
-    minutes: room.minutes,
+    options: room.options,
     members: [
       for (final m in room.members)
         RoomMember(
@@ -530,6 +780,17 @@ class DemoServer {
       result: game.result,
       reason: game.reason,
       drawOfferFrom: game.drawOfferFrom,
+      drawOfferMs: game.drawOfferFrom == null
+          ? 0
+          : game.drawOfferUntil.difference(DateTime.now()).inMilliseconds,
+      drawWaitMoves: {
+        for (final u in [game.red, game.black]) u: game.drawWait(u),
+      },
+      waitMs: {
+        for (final u in [game.red, game.black])
+          if (_leaveAt[u] case final at?)
+            u: at.difference(DateTime.now()).inMilliseconds,
+      },
       offline: [
         for (final u in [game.red, game.black])
           if (!_senders.containsKey(u)) u,
@@ -557,8 +818,9 @@ class DemoServer {
     _spendTime(game);
     game.pieces = XiangqiRules.applyToPieces(game.pieces, move);
     game.moves.add(move);
+    // Đi nước tiếp theo thay vì trả lời thì coi như từ chối hòa.
     if (game.drawOfferFrom != null && game.drawOfferFrom != username) {
-      game.drawOfferFrom = null;
+      _declineDraw(room, game, notify: false);
     }
 
     final next = XiangqiRules.toBoard(game.pieces);
@@ -575,9 +837,21 @@ class DemoServer {
     }
   }
 
+  void _declineDraw(_Room room, _Game game, {bool notify = true}) {
+    final from = game.drawOfferFrom;
+    if (from == null) return;
+    game.drawTimer?.cancel();
+    game.drawOfferFrom = null;
+    if (notify) _gameChanged(room);
+    _send(from, HubEventName.drawDeclined, {
+      'username': from == game.red ? game.black : game.red,
+    });
+  }
+
   void _spendTime(_Game game) {
     final now = DateTime.now();
     final elapsed = now.difference(game.turnStarted).inMilliseconds;
+    if (game.minutes == 0) return;
     if (game.redTurn) {
       game.redMs = max(0, game.redMs - elapsed);
     } else {
@@ -588,6 +862,7 @@ class DemoServer {
 
   void _armFlag(_Room room, _Game game) {
     game.flag?.cancel();
+    if (game.minutes == 0) return;
     final left = game.redTurn ? game.redMs : game.blackMs;
     game.flag = Timer(Duration(milliseconds: left), () {
       _end(room, game, game.redTurn ? 'black' : 'red', 'timeout');
@@ -597,6 +872,7 @@ class DemoServer {
   void _end(_Room room, _Game game, String result, String reason) {
     if (game.result != null) return;
     game.flag?.cancel();
+    game.drawTimer?.cancel();
     if (reason != 'checkmate' && reason != 'stalemate') _spendTime(game);
     game.result = result;
     game.reason = reason;
@@ -608,8 +884,12 @@ class DemoServer {
     for (final t in _leaveTimers.values) {
       t.cancel();
     }
+    for (final t in _inviteTimers.values) {
+      t.cancel();
+    }
     for (final r in _rooms.values) {
       r.game?.flag?.cancel();
+      r.game?.drawTimer?.cancel();
     }
   }
 }

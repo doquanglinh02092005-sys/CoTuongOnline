@@ -91,4 +91,76 @@ void main() {
     expect(LocalGameController.restore(prefs), isNull);
     game.dispose();
   });
+
+  LocalGameController levelGame(BotLevel level) => LocalGameController(
+    minutes: 5,
+    prefs: prefs,
+    botLevel: level,
+    engine: FirstMoveBot(),
+  );
+
+  void playPair(LocalGameController game, FakeAsync async) {
+    game.tapSquare(9, 1);
+    game.tapSquare(7, 2);
+    async.elapse(const Duration(seconds: 1));
+    expect(game.moves, hasLength(2));
+  }
+
+  test('mức Trung bình: đếm riêng 3 lần đi lại, 3 lần gợi ý, F5 vẫn nhớ', () {
+    fakeAsync((async) {
+      final game = levelGame(BotLevel.medium);
+      for (var i = 0; i < 3; i++) {
+        playPair(game, async);
+        game.undo();
+      }
+      expect(game.undosLeft, 0);
+      expect(game.hintsLeft, 3);
+      playPair(game, async);
+      expect(game.canUndo, isFalse);
+
+      game.requestHint();
+      async.flushMicrotasks();
+      expect(game.hint, isNotNull);
+      expect(game.hintsLeft, 2);
+      // Gợi ý đang hiện thì bấm nữa không mất lượt.
+      game.requestHint();
+      async.flushMicrotasks();
+      expect(game.hintsLeft, 2);
+
+      // Đi nước khác thì bỏ tô.
+      game.tapSquare(9, 7);
+      game.tapSquare(7, 6);
+      expect(game.hint, isNull);
+      expect(game.canHint, isFalse);
+      async.elapse(const Duration(seconds: 1));
+      game.dispose();
+
+      final again = LocalGameController.restore(prefs)!;
+      expect(again.undosLeft, 0);
+      expect(again.hintsLeft, 2);
+      again.restart();
+      expect(again.undosLeft, 3);
+      again.dispose();
+    });
+  });
+
+  test('mức Khó không có đi lại và gợi ý, mức Dễ không giới hạn', () {
+    fakeAsync((async) {
+      final hard = levelGame(BotLevel.hard);
+      playPair(hard, async);
+      expect(hard.canUndo, isFalse);
+      expect(hard.canHint, isFalse);
+      hard.dispose();
+
+      final easy = levelGame(BotLevel.easy);
+      expect(easy.undosLeft, isNull);
+      for (var i = 0; i < 5; i++) {
+        playPair(easy, async);
+        easy.undo();
+      }
+      expect(easy.moves, isEmpty);
+      expect(easy.canHint, isTrue);
+      easy.dispose();
+    });
+  });
 }

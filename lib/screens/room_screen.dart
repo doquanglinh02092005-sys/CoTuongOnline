@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,8 +27,23 @@ class _RoomScreenState extends State<RoomScreen> {
   String? inviteError;
   String? inviteSent;
 
+  /// Lời mời vừa gửi đã được trả lời hoặc hết hạn thì bỏ dòng "Đã gửi".
+  late final StreamSubscription<String> notices = controller.notices.listen((
+    text,
+  ) {
+    final name = inviteSent;
+    if (name != null && text.contains(name)) setState(() => inviteSent = null);
+  });
+
+  @override
+  void initState() {
+    super.initState();
+    notices;
+  }
+
   @override
   void dispose() {
+    notices.cancel();
     friend.dispose();
     super.dispose();
   }
@@ -114,15 +131,13 @@ class _RoomScreenState extends State<RoomScreen> {
           backgroundColor: Color(0xFF241C17),
           child: Icon(Icons.person_add_alt, color: AppTheme.muted),
         ),
-        title: Text('Đang chờ người chơi...'),
+        title: Text('Đang chờ đối thủ'),
         subtitle: Text('Gửi mã phòng hoặc mời bạn bè'),
       );
     }
 
     final (status, color) = !member.isOnline
         ? ('Mất kết nối', AppTheme.danger)
-        : member.isHost
-        ? ('Chủ phòng', AppTheme.gold)
         : member.isReady
         ? ('Sẵn sàng', AppTheme.success)
         : ('Chưa sẵn sàng', AppTheme.muted);
@@ -154,32 +169,41 @@ class _RoomScreenState extends State<RoomScreen> {
     );
   }
 
-  Widget actionButton(Room room, RoomMember me) {
-    if (me.isHost) {
-      return ElevatedButton.icon(
+  // Ai cũng tự bấm sẵn sàng; chỉ chủ phòng có thêm nút Bắt đầu.
+  List<Widget> actionButtons(Room room, RoomMember me) => [
+    if (me.isReady)
+      OutlinedButton.icon(
+        onPressed: () => run(() => controller.setReady(false)),
+        style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+        icon: const Icon(Icons.close),
+        label: const Text('HỦY SẴN SÀNG'),
+      )
+    else
+      ElevatedButton.icon(
+        onPressed: () => run(() => controller.setReady(true)),
+        icon: const Icon(Icons.check),
+        label: const Text('SẴN SÀNG'),
+      ),
+    if (me.isHost) ...[
+      const SizedBox(height: 10),
+      ElevatedButton.icon(
         onPressed: room.allReady ? () => run(controller.startGame) : null,
         icon: const Icon(Icons.play_arrow),
-        label: Text(
-          !room.isFull
-              ? 'CHỜ NGƯỜI CHƠI'
-              : room.allReady
-              ? 'BẮT ĐẦU'
-              : 'CHỜ ĐỐI THỦ SẴN SÀNG',
+        label: const Text('BẮT ĐẦU'),
+      ),
+      if (!room.allReady)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            room.isFull
+                ? 'Cần cả hai người bấm Sẵn sàng'
+                : 'Cần đủ hai người chơi',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: AppTheme.muted, fontSize: 13),
+          ),
         ),
-      );
-    }
-    return me.isReady
-        ? OutlinedButton.icon(
-            onPressed: () => run(() => controller.setReady(false)),
-            icon: const Icon(Icons.close),
-            label: const Text('HỦY SẴN SÀNG'),
-          )
-        : ElevatedButton.icon(
-            onPressed: () => run(() => controller.setReady(true)),
-            icon: const Icon(Icons.check),
-            label: const Text('SẴN SÀNG'),
-          );
-  }
+    ],
+  ];
 
   Widget roomCard(Room room, RoomMember me) {
     final host = room.members.where((m) => m.isHost).firstOrNull;
@@ -189,6 +213,18 @@ class _RoomScreenState extends State<RoomScreen> {
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Row(
+            children: [
+              Icon(
+                room.options.isPrivate ? Icons.lock_outline : Icons.public,
+                size: 18,
+                color: AppTheme.muted,
+              ),
+              const SizedBox(width: 8),
+              Expanded(child: title(room.options.name)),
+            ],
+          ),
+          const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
@@ -209,7 +245,7 @@ class _RoomScreenState extends State<RoomScreen> {
                       ),
                     ),
                     Text(
-                      '${room.minutes} phút mỗi bên',
+                      '${minutesText(room.minutes)} · ${room.options.colorText}',
                       style: const TextStyle(
                         color: AppTheme.muted,
                         fontSize: 12,
@@ -226,17 +262,18 @@ class _RoomScreenState extends State<RoomScreen> {
                 tooltip: 'Sao chép mã phòng',
                 icon: const Icon(Icons.copy, color: AppTheme.gold),
               ),
-              CallButtons(
-                call: AppServices.instance.call,
-                enabled: room.isFull,
-              ),
+              if (room.options.allowVideoChat)
+                CallButtons(
+                  call: AppServices.instance.call,
+                  enabled: room.isFull,
+                ),
             ],
           ),
           const Divider(height: 24),
           memberTile(host),
           memberTile(guest),
           const SizedBox(height: 14),
-          actionButton(room, me),
+          ...actionButtons(room, me),
           const SizedBox(height: 6),
           TextButton(onPressed: leave, child: const Text('Rời phòng')),
         ],
@@ -270,19 +307,6 @@ class _RoomScreenState extends State<RoomScreen> {
               ),
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget chatCard() {
-    return card(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          title('Trò chuyện'),
-          const SizedBox(height: 10),
-          SizedBox(height: 340, child: ChatPanel(room: controller)),
         ],
       ),
     );
@@ -324,6 +348,8 @@ class _RoomScreenState extends State<RoomScreen> {
                 ],
               );
 
+              final chat = ChatCard(room: controller, height: 370);
+
               return LayoutBuilder(
                 builder: (context, constraints) => SingleChildScrollView(
                   padding: const EdgeInsets.all(20),
@@ -335,11 +361,29 @@ class _RoomScreenState extends State<RoomScreen> {
                       child: Column(
                         children: [
                           if (reconnecting)
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 12),
-                              child: Text(
-                                'Mất kết nối, đang kết nối lại...',
-                                style: TextStyle(color: AppTheme.danger),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      controller.hub.status.value ==
+                                              HubStatus.failed
+                                          ? 'Không thể kết nối tới máy chủ.'
+                                          : 'Đang kết nối lại…',
+                                      style: const TextStyle(
+                                        color: AppTheme.danger,
+                                      ),
+                                    ),
+                                  ),
+                                  if (controller.hub.status.value ==
+                                      HubStatus.failed)
+                                    TextButton(
+                                      onPressed: controller.hub.retry,
+                                      child: const Text('Thử lại'),
+                                    ),
+                                ],
                               ),
                             ),
                           if (constraints.maxWidth >= 850)
@@ -347,14 +391,18 @@ class _RoomScreenState extends State<RoomScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Expanded(child: left),
-                                const SizedBox(width: 20),
-                                Expanded(child: chatCard()),
+                                if (room.options.allowTextChat) ...[
+                                  const SizedBox(width: 20),
+                                  Expanded(child: chat),
+                                ],
                               ],
                             )
                           else ...[
                             left,
-                            const SizedBox(height: 16),
-                            chatCard(),
+                            if (room.options.allowTextChat) ...[
+                              const SizedBox(height: 16),
+                              chat,
+                            ],
                           ],
                         ],
                       ),

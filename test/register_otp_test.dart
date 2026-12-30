@@ -193,7 +193,7 @@ void main() {
       }
       await tester.ensureVisible(find.byType(Checkbox));
       await tester.tap(find.byType(Checkbox));
-      await tapText(tester, 'TẠO TÀI KHOẢN');
+      await tapText(tester, 'ĐĂNG KÝ');
     }
 
     Future<void> close(WidgetTester tester) async {
@@ -239,7 +239,9 @@ void main() {
       await close(t);
     });
 
-    testWidgets('F5 ở màn OTP mở lại màn đó, xác thực xong thì quên', (t) async {
+    testWidgets('F5 ở màn OTP mở lại màn đó, xác thực xong thì quên', (
+      t,
+    ) async {
       server.register(data);
       await PendingActivation.save(prefs, data.email);
       await open(t);
@@ -276,7 +278,9 @@ void main() {
       await close(t);
     });
 
-    testWidgets('gửi lại quá sớm thì đếm ngược đúng số giây còn lại', (t) async {
+    testWidgets('gửi lại quá sớm thì đếm ngược đúng số giây còn lại', (
+      t,
+    ) async {
       api.resendError = const ApiException(
         429,
         'Vui lòng đợi 42 giây rồi gửi lại.',
@@ -287,7 +291,10 @@ void main() {
       await PendingActivation.save(prefs, data.email);
       await open(t);
       await tapText(t, 'Gửi lại mã');
-      expect(find.textContaining(RegExp(r'Gửi lại mã sau 4[12]s')), findsOneWidget);
+      expect(
+        find.textContaining(RegExp(r'Gửi lại mã sau 4[12]s')),
+        findsOneWidget,
+      );
       await close(t);
     });
   });

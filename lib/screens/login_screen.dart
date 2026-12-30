@@ -5,6 +5,7 @@ import '../services/app_services.dart';
 import '../services/auth_api.dart';
 import '../theme/app_theme.dart';
 import 'forgot_password_screen.dart';
+import 'otp_screen.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -25,6 +26,9 @@ class _LoginScreenState extends State<LoginScreen> {
   bool loading = false;
   String? errorText = AppServices.instance.auth.expiredMessage;
 
+  /// Email chờ kích hoạt, để hiện liên kết sang trang nhập OTP.
+  String? activationEmail;
+
   // Đăng nhập; thành công thì AuthGuard tự chuyển sang trang chủ
   Future<void> login() async {
     if (loading || !formKey.currentState!.validate()) return;
@@ -33,6 +37,7 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       loading = true;
       errorText = null;
+      activationEmail = null;
     });
 
     try {
@@ -43,10 +48,44 @@ class _LoginScreenState extends State<LoginScreen> {
       );
     } on ApiException catch (e) {
       if (!mounted) return;
-      setState(() => errorText = e.message);
+      final email = e.details['email'];
+      setState(() {
+        errorText = messageFor(e);
+        if (e.code == 'ACCOUNT_NOT_ACTIVATED' && email is String) {
+          activationEmail = email;
+        }
+      });
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  /// Câu báo lỗi theo từng tình huống máy chủ trả về.
+  static String messageFor(ApiException e) {
+    final wait = e.details['retryAfterSeconds'];
+    if (e.status == 429 && wait is num) {
+      final minutes = (wait / 60).ceil();
+      return 'Bạn đã nhập sai 5 lần. Thử lại sau $minutes phút.';
+    }
+    return switch (e.code) {
+      'INVALID_CREDENTIALS' => 'Tên đăng nhập hoặc mật khẩu không đúng.',
+      'ACCOUNT_NOT_ACTIVATED' =>
+        'Tài khoản chưa được xác thực. Nhập mã OTP để kích hoạt.',
+      'ACCOUNT_LOCKED' ||
+      'ACCOUNT_SUSPENDED' ||
+      'ACCOUNT_BANNED' => 'Tài khoản đang bị khóa.',
+      _ => e.message,
+    };
+  }
+
+  // Đúng mật khẩu nhưng chưa kích hoạt thì sang màn nhập OTP
+  void openActivation(String email) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OtpScreen(email: email, canResendNow: true),
+      ),
+    );
   }
 
   // Thông báo sai thông tin đăng nhập
@@ -65,7 +104,23 @@ class _LoginScreenState extends State<LoginScreen> {
         children: [
           const Icon(Icons.error_outline, color: AppTheme.danger, size: 20),
           const SizedBox(width: 10),
-          Expanded(child: Text(message, style: const TextStyle(fontSize: 13))),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(message, style: const TextStyle(fontSize: 13)),
+                if (activationEmail case final email?)
+                  TextButton(
+                    onPressed: () => openActivation(email),
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 36),
+                    ),
+                    child: const Text('Nhập mã OTP'),
+                  ),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -193,7 +248,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
             // Tên tài khoản
             const Text(
-              'Tên tài khoản',
+              'Tên đăng nhập hoặc email',
               style: TextStyle(fontWeight: FontWeight.w500),
             ),
 
@@ -204,13 +259,13 @@ class _LoginScreenState extends State<LoginScreen> {
               textInputAction: TextInputAction.next,
 
               decoration: const InputDecoration(
-                hintText: 'Nhập tên tài khoản',
+                hintText: 'Nhập tên đăng nhập hoặc email',
                 prefixIcon: Icon(Icons.person_outline),
               ),
 
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
-                  return 'Vui lòng nhập tên tài khoản';
+                  return 'Vui lòng nhập tên đăng nhập hoặc email.';
                 }
 
                 return null;
@@ -258,11 +313,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
               validator: (value) {
                 if (value == null || value.isEmpty) {
-                  return 'Vui lòng nhập mật khẩu';
-                }
-
-                if (value.length < 6) {
-                  return 'Mật khẩu tối thiểu 6 ký tự';
+                  return 'Vui lòng nhập mật khẩu.';
                 }
 
                 return null;
@@ -292,7 +343,10 @@ class _LoginScreenState extends State<LoginScreen> {
                       },
                     ),
 
-                    const Text('Ghi nhớ', style: TextStyle(fontSize: 13)),
+                    const Text(
+                      'Ghi nhớ đăng nhập',
+                      style: TextStyle(fontSize: 13),
+                    ),
                   ],
                 ),
 

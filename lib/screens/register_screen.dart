@@ -1,10 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/account_rules.dart';
 import '../services/app_services.dart';
 import '../services/auth_api.dart';
 import '../theme/app_theme.dart';
 import '../widgets/avatar_picker.dart';
+import '../widgets/birth_date_field.dart';
 import 'otp_screen.dart';
+import 'profile_screen.dart' show genderLabels, normalizePhone, validatePhone;
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -14,15 +17,6 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
-  // Cùng quy tắc với máy chủ (RegistrationService).
-  static final usernameRule = RegExp(r'^[A-Za-z0-9_]{6,30}$');
-  static final passwordRules = [
-    RegExp(r'\p{Lu}', unicode: true),
-    RegExp(r'\p{Ll}', unicode: true),
-    RegExp(r'[0-9]'),
-    RegExp(r'[^\p{L}\p{N}\s]', unicode: true),
-  ];
-
   /// Các trường có ô nhập để gắn lỗi máy chủ.
   static const inputFields = {
     'fullName',
@@ -30,6 +24,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     'username',
     'password',
     'confirmPassword',
+    'phone',
+    'birthDate',
   };
 
   final formKey = GlobalKey<FormState>();
@@ -39,14 +35,52 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final username = TextEditingController();
   final password = TextEditingController();
   final confirmPassword = TextEditingController();
+  final phone = TextEditingController();
+  final birthDate = TextEditingController();
+  String? gender;
 
   bool hidePassword = true;
   bool hideConfirm = true;
   bool agreed = false;
 
   bool loading = false;
-  bool submitted = false;
   String? avatar;
+
+  /// Phần không bắt buộc mặc định thu gọn.
+  bool showOptional = false;
+
+  /// Các ô đã rời khỏi ít nhất một lần, từ đó mới báo lỗi.
+  final touched = <TextEditingController>{};
+
+  late final inputs = [
+    fullName,
+    email,
+    username,
+    password,
+    confirmPassword,
+    phone,
+    birthDate,
+  ];
+
+  /// Đủ 5 trường bắt buộc hợp lệ và đã đồng ý điều khoản.
+  bool get canSubmit =>
+      agreed &&
+      validateFullName(fullName.text) == null &&
+      validateEmail(email.text) == null &&
+      validateUsername(username.text) == null &&
+      validateNewPassword(password.text) == null &&
+      validateConfirmPassword(confirmPassword.text, password.text) == null;
+
+  @override
+  void initState() {
+    super.initState();
+    for (final input in inputs) {
+      input.addListener(onInput);
+    }
+  }
+
+  // Mỗi lần gõ thì xét lại nút Đăng ký và ô xác nhận mật khẩu.
+  void onInput() => setState(() {});
 
   // Lỗi máy chủ trả về cho từng trường, xóa khi người dùng sửa trường đó
   Map<String, String> serverErrors = {};
@@ -62,7 +96,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   // Lỗi nào thuộc ô nhập thì hiện ngay dưới ô, còn lại hiện ở thanh thông báo.
   void showServerErrors(ApiException error) {
-    setState(() => serverErrors = Map.of(error.fields));
+    setState(() {
+      serverErrors = Map.of(error.fields);
+      if (error.fields.keys.any({'phone', 'birthDate'}.contains)) {
+        showOptional = true;
+      }
+    });
     final others = [
       for (final e in error.fields.entries)
         if (!inputFields.contains(e.key)) e.value,
@@ -74,19 +113,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
     }
   }
 
+  void showTerms() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Điều khoản sử dụng'),
+        content: const SingleChildScrollView(
+          child: Text(
+            '1. Mỗi người dùng tự giữ bí mật mật khẩu và chịu trách nhiệm với '
+            'tài khoản của mình.\n\n'
+            '2. Chơi trung thực, không dùng phần mềm hỗ trợ trong ván đấu với '
+            'người khác.\n\n'
+            '3. Không dùng lời lẽ xúc phạm khi chat hoặc gọi thoại, video.\n\n'
+            '4. Email chỉ dùng để xác thực và khôi phục tài khoản.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // Gửi đăng ký rồi chuyển sang bước nhập OTP
   Future<void> register() async {
-    if (loading) return;
-    setState(() => submitted = true);
-    if (!formKey.currentState!.validate()) return;
-
-    if (!agreed) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Vui lòng đồng ý với điều khoản sử dụng.'),
-        ),
-      );
-
+    if (loading || !canSubmit) return;
+    if (!formKey.currentState!.validate()) {
+      // Các ô bắt buộc đã đúng, nên lỗi nằm ở phần không bắt buộc.
+      setState(() => showOptional = true);
       return;
     }
 
@@ -102,6 +159,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           password: password.text,
           confirmPassword: confirmPassword.text,
           acceptedTerms: agreed,
+          phone: normalizePhone(phone.text),
+          birthDate: parseDate(birthDate.text),
+          gender: gender,
           avatar: avatar,
         ),
       );
@@ -139,6 +199,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
     username.dispose();
     password.dispose();
     confirmPassword.dispose();
+    phone.dispose();
+    birthDate.dispose();
 
     super.dispose();
   }
@@ -197,6 +259,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     required TextEditingController controller,
     required IconData icon,
     required String? Function(String?) validator,
+    bool required = true,
     bool obscure = false,
     Widget? suffix,
     TextInputType? keyboardType,
@@ -210,31 +273,42 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       children: [
         Text(
-          label,
+          required ? '$label *' : label,
           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
         ),
 
         const SizedBox(height: 7),
 
-        TextFormField(
-          controller: controller,
-          obscureText: obscure,
-          keyboardType: keyboardType,
-          textInputAction: action,
-          validator: validator,
-          onFieldSubmitted: onSubmitted,
-          onChanged: onChanged,
-          forceErrorText: serverError,
+        Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onFocusChange: (focused) {
+            if (!focused) setState(() => touched.add(controller));
+          },
+          child: TextFormField(
+            controller: controller,
+            obscureText: obscure,
+            keyboardType: keyboardType,
+            textInputAction: action,
+            validator: validator,
+            onFieldSubmitted: onSubmitted,
+            onChanged: onChanged,
+            forceErrorText:
+                serverError ??
+                (touched.contains(controller)
+                    ? validator(controller.text)
+                    : null),
 
-          decoration: InputDecoration(
-            hintText: hint,
-            errorMaxLines: 3,
-            prefixIcon: Icon(icon, size: 21),
-            suffixIcon: suffix,
+            decoration: InputDecoration(
+              hintText: hint,
+              errorMaxLines: 3,
+              prefixIcon: Icon(icon, size: 21),
+              suffixIcon: suffix,
 
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 14,
-              vertical: 13,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 13,
+              ),
             ),
           ),
         ),
@@ -265,10 +339,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       child: Form(
         key: formKey,
-        autovalidateMode: submitted
-            ? AutovalidateMode.onUserInteraction
-            : AutovalidateMode.disabled,
-
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -314,20 +384,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
             // Họ và tên
             buildField(
-              label: 'Họ và tên',
-              hint: 'Nhập họ và tên',
+              label: 'Họ tên',
+              hint: 'Nhập họ tên',
               controller: fullName,
               icon: Icons.badge_outlined,
               onChanged: (_) => clearServerError('fullName'),
               serverError: serverErrors['fullName'],
 
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Vui lòng nhập họ và tên';
-                }
-
-                return null;
-              },
+              validator: validateFullName,
             ),
 
             const SizedBox(height: 13),
@@ -342,36 +406,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
               onChanged: (_) => clearServerError('email'),
               serverError: serverErrors['email'],
 
-              validator: (value) {
-                final valid = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                    .hasMatch(value?.trim() ?? '');
-
-                if (!valid) {
-                  return 'Email không hợp lệ';
-                }
-
-                return null;
-              },
+              validator: validateEmail,
             ),
 
             const SizedBox(height: 13),
 
             // Tên tài khoản
             buildField(
-              label: 'Tên tài khoản',
-              hint: 'Nhập tên tài khoản',
+              label: 'Tên đăng nhập',
+              hint: 'Nhập tên đăng nhập',
               controller: username,
               icon: Icons.person_outline,
               onChanged: (_) => clearServerError('username'),
               serverError: serverErrors['username'],
 
-              validator: (value) {
-                if (!usernameRule.hasMatch((value ?? '').trim())) {
-                  return 'Tên tài khoản 6–30 ký tự: chữ không dấu, số, dấu _';
-                }
-
-                return null;
-              },
+              validator: validateUsername,
             ),
 
             const SizedBox(height: 13),
@@ -405,17 +454,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 },
               ),
 
-              validator: (value) {
-                final text = value ?? '';
-                if (text.length < 8 ||
-                    text.length > 64 ||
-                    !passwordRules.every((rule) => rule.hasMatch(text))) {
-                  return 'Mật khẩu 8–64 ký tự, có chữ hoa, chữ thường, '
-                      'số và ký tự đặc biệt';
-                }
-
-                return null;
-              },
+              validator: validateNewPassword,
             ),
 
             const SizedBox(height: 13),
@@ -448,17 +487,80 @@ class _RegisterScreenState extends State<RegisterScreen> {
                 },
               ),
 
-              validator: (value) {
-                if (value == null || value.isEmpty) {
-                  return 'Vui lòng xác nhận mật khẩu';
-                }
+              validator: (value) =>
+                  validateConfirmPassword(value, password.text),
+            ),
 
-                if (value != password.text) {
-                  return 'Mật khẩu xác nhận không khớp';
-                }
+            const SizedBox(height: 18),
 
-                return null;
-              },
+            TextButton.icon(
+              onPressed: () => setState(() => showOptional = !showOptional),
+              icon: Icon(showOptional ? Icons.expand_less : Icons.expand_more),
+              label: const Text('Thông tin thêm (không bắt buộc)'),
+            ),
+
+            // Thu gọn vẫn giữ nội dung đã nhập.
+            Visibility(
+              visible: showOptional,
+              maintainState: true,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 13),
+
+                  // Số điện thoại
+                  buildField(
+                    label: 'Số điện thoại',
+                    required: false,
+                    hint: 'Ví dụ: 0912345678',
+                    controller: phone,
+                    icon: Icons.phone_outlined,
+                    keyboardType: TextInputType.phone,
+                    onChanged: (_) => clearServerError('phone'),
+                    serverError: serverErrors['phone'],
+                    validator: validatePhone,
+                  ),
+
+                  const SizedBox(height: 13),
+
+                  const Text(
+                    'Ngày sinh',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+
+                  const SizedBox(height: 7),
+
+                  BirthDateField(
+                    controller: birthDate,
+                    serverError: serverErrors['birthDate'],
+                    onChanged: () => clearServerError('birthDate'),
+                  ),
+
+                  const SizedBox(height: 13),
+
+                  const Text(
+                    'Giới tính',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+
+                  const SizedBox(height: 7),
+
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    children: [
+                      for (final MapEntry(:key, :value) in genderLabels.entries)
+                        ChoiceChip(
+                          label: Text(value),
+                          selected: gender == key,
+                          // Bấm lại vào mục đang chọn để bỏ chọn.
+                          onSelected: (on) =>
+                              setState(() => gender = on ? key : null),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
 
             const SizedBox(height: 8),
@@ -483,6 +585,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     style: TextStyle(fontSize: 12),
                   ),
                 ),
+                TextButton(onPressed: showTerms, child: const Text('Xem')),
               ],
             ),
 
@@ -493,7 +596,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               height: 48,
 
               child: ElevatedButton(
-                onPressed: loading ? null : register,
+                onPressed: loading || !canSubmit ? null : register,
 
                 child: loading
                     ? const SizedBox(
@@ -510,7 +613,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           SizedBox(width: 10),
 
                           Text(
-                            'TẠO TÀI KHOẢN',
+                            'ĐĂNG KÝ',
 
                             style: TextStyle(
                               fontSize: 14,

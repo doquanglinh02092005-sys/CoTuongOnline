@@ -10,6 +10,7 @@ import 'auth_api.dart';
 /// Giữ phiên đăng nhập: lưu token, tự làm mới token và báo khi hết phiên.
 class AuthSession extends ChangeNotifier {
   static const _storageKey = 'auth_session';
+  static const _expired = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.';
 
   /// Nếu không chọn "Ghi nhớ", phiên vẫn sống qua F5 nhưng hết hạn khi đã
   /// đóng app quá khoảng thời gian này.
@@ -42,6 +43,7 @@ class AuthSession extends ChangeNotifier {
       final lastSeen = DateTime.parse(json['lastSeen'] as String);
       if (!_remember && DateTime.now().difference(lastSeen) > _shortSession) {
         await _prefs.remove(_storageKey);
+        expiredMessage = _expired;
         return;
       }
       _tokens = AuthTokens.fromJson(json['tokens'] as Map<String, dynamic>);
@@ -136,7 +138,7 @@ class AuthSession extends ChangeNotifier {
       if (e.isNetworkError) {
         _scheduleRefresh(retry: true);
       } else {
-        expiredMessage = 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.';
+        expiredMessage = _expired;
         await _clear();
       }
       rethrow;

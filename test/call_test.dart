@@ -1,3 +1,4 @@
+import 'package:co_tuong/models/room.dart';
 import 'package:co_tuong/call/call_controller.dart';
 import 'package:co_tuong/call/call_media.dart';
 import 'package:co_tuong/demo/demo_client.dart';
@@ -38,10 +39,10 @@ void main() {
     b = await client('banbe');
     noticesA = [];
     noticesB = [];
-    a.call.notices.listen(noticesA.add);
-    b.call.notices.listen(noticesB.add);
+    a.call.notices.listen((n) => noticesA.add(n.text));
+    b.call.notices.listen((n) => noticesB.add(n.text));
     await settle();
-    await a.room.createRoom(10);
+    await a.room.createRoom(const RoomOptions());
     await b.room.joinRoom(a.room.room!.code);
   });
 
@@ -90,13 +91,79 @@ void main() {
     expect(noticesA.last, 'banbe đã từ chối cuộc gọi');
   });
 
-  test('không cho quyền micro/camera thì báo lỗi rõ ràng', () async {
-    FakeMedia.denied = const MediaException(MediaErrorKind.denied, video: true);
+  test('chặn cả micro và camera: nói rõ thiết bị và cách bật lại', () async {
+    FakeMedia.denied = const MediaException(
+      MediaErrorKind.denied,
+      mic: true,
+      camera: true,
+    );
+    final notices = <CallNotice>[];
+    a.call.notices.listen(notices.add);
     await a.call.call(withVideo: true);
     await settle();
     expect(a.call.phase, CallPhase.idle);
     expect(b.call.phase, CallPhase.idle);
-    expect(noticesA.last, contains('từ chối quyền Camera/Micro'));
+    expect(notices.last.text, contains('Micro và Camera đang bị chặn'));
+    expect(notices.last.text, contains('Để bật lại'));
+    expect(notices.last.offerVoice, isFalse);
+  });
+
+  test('không có camera: người gọi được mời gọi thoại', () async {
+    FakeMedia.denied = const MediaException(
+      MediaErrorKind.notFound,
+      camera: true,
+    );
+    final notices = <CallNotice>[];
+    a.call.notices.listen(notices.add);
+    await a.call.call(withVideo: true);
+    await settle();
+    expect(notices.last.text, contains('Không tìm thấy Camera'));
+    expect(notices.last.offerVoice, isTrue);
+
+    await a.call.call(withVideo: false);
+    await settle();
+    expect(a.call.phase, CallPhase.ringing);
+    expect(FakeMedia.opened.last.asked, [false]);
+  });
+
+  test('không có camera: người nhận vẫn nghe máy được', () async {
+    await a.call.call(withVideo: true);
+    await settle();
+    FakeMedia.denied = const MediaException(
+      MediaErrorKind.denied,
+      camera: true,
+    );
+    await b.call.accept();
+    await settle();
+    expect(b.call.phase, CallPhase.connected);
+    expect(b.call.camOn, isFalse);
+    expect(a.call.peerCamOn, isFalse);
+    expect(noticesB.last, contains('Camera đang bị chặn'));
+  });
+
+  test('bên nhận chỉ mở thiết bị sau khi bấm chấp nhận', () async {
+    await a.call.call(withVideo: true);
+    await settle();
+    expect(b.call.phase, CallPhase.incoming);
+    expect(FakeMedia.opened, hasLength(1));
+  });
+
+  test('đổi thoại/video cho cả hai máy, không tự bật camera bên kia', () async {
+    await connect();
+    await a.call.toggleVideoMode();
+    await settle();
+    expect(a.call.video, isFalse);
+    expect(b.call.video, isFalse);
+    expect(b.call.camOn, isFalse);
+
+    await b.call.toggleVideoMode();
+    await settle();
+    expect(a.call.video, isTrue);
+    expect(b.call.camOn, isTrue);
+    expect(a.call.camOn, isFalse);
+    expect(a.call.peerCamOn, isTrue);
+    expect(FakeMedia.opened, hasLength(2));
+    expect(a.call.phase, CallPhase.connected);
   });
 
   test('mất kết nối thì người gọi khởi động lại ICE', () async {

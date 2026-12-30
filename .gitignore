@@ -46,3 +46,7 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Backend: mật khẩu SMTP, khóa JWT và ảnh người dùng
+/backend/.env
+/backend/data/
